@@ -5,9 +5,9 @@
         "title": "Orders",
         "description": "Service for processing orders",
         "license": {
-	    "name": "MIT",
-	    "url": "http://github.com/gruntjs/grunt/blob/master/LICENSE-MIT"
-	}
+            "name": "MIT",
+            "url": "http://github.com/gruntjs/grunt/blob/master/LICENSE-MIT"
+        }
     },
     "host": "orders",
     "basePath": "/",
@@ -31,13 +31,25 @@
                 "produces": [
                     "application/hal+json;charset=UTF-8"
                 ],
-                "parameters": [],
+                "parameters": [
+                    {
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/NewOrder"
+                        }
+                    }
+                ],
                 "responses": {
                     "201": {
                         "description": "Returns cart",
                         "schema": {
                             "$ref": "#/definitions/Order"
                         }
+                    },
+                    "406": {
+                        "description": "Payment declined; empty cart or an item quantity below 1; or the coupon cannot be used (not valid, below its minimum order value, or already used by this customer). 'message' says which."
                     }
                 }
             },
@@ -54,6 +66,438 @@
                         "schema": {
                             "$ref": "#/definitions/OrdersList"
                         }
+                    }
+                }
+            }
+        },
+        "/coupons": {
+            "get": {
+                "description": "List coupons. Requires the admin token; not forwarded by the front-end.",
+                "operationId": "/coupons GET",
+                "parameters": [
+                    {
+                        "name": "X-Coupon-Admin-Token",
+                        "in": "header",
+                        "required": false,
+                        "type": "string",
+                        "description": "Admin token (older header name; X-Admin-Token also works)"
+                    },
+                    {
+                        "name": "X-Admin-Token",
+                        "in": "header",
+                        "required": false,
+                        "type": "string",
+                        "description": "Admin token (COUPONS_ADMIN_TOKEN)"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "All coupons",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/Coupon"
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Missing or wrong admin token, or no token configured"
+                    }
+                }
+            },
+            "post": {
+                "description": "Create a coupon. Requires the admin token; not forwarded by the front-end. The code is stored upper-case.",
+                "operationId": "/coupons POST",
+                "parameters": [
+                    {
+                        "name": "X-Coupon-Admin-Token",
+                        "in": "header",
+                        "required": false,
+                        "type": "string",
+                        "description": "Admin token (older header name; X-Admin-Token also works)"
+                    },
+                    {
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/CouponInput"
+                        }
+                    },
+                    {
+                        "name": "X-Admin-Token",
+                        "in": "header",
+                        "required": false,
+                        "type": "string",
+                        "description": "Admin token (COUPONS_ADMIN_TOKEN)"
+                    }
+                ],
+                "responses": {
+                    "201": {
+                        "description": "Created coupon",
+                        "schema": {
+                            "$ref": "#/definitions/Coupon"
+                        }
+                    },
+                    "400": {
+                        "description": "Invalid code, type, value or minimum order value"
+                    },
+                    "409": {
+                        "description": "A coupon with this code already exists"
+                    },
+                    "403": {
+                        "description": "Missing or wrong admin token, or no token configured"
+                    }
+                }
+            }
+        },
+        "/coupons/{code}/validate": {
+            "get": {
+                "description": "Preview a coupon against an item subtotal (used by the front-end). Returns 200 whether or not the coupon applies; see 'valid' and 'message'. Unknown, inactive, expired and fully redeemed codes all get the same message.",
+                "operationId": "/coupons/{code}/validate GET",
+                "parameters": [
+                    {
+                        "name": "code",
+                        "in": "path",
+                        "required": true,
+                        "type": "string",
+                        "x-example": "SAVE5",
+                        "description": "Coupon code (case-insensitive)"
+                    },
+                    {
+                        "name": "subtotal",
+                        "in": "query",
+                        "required": true,
+                        "type": "number",
+                        "x-example": 24.98,
+                        "description": "Item subtotal, excluding shipping"
+                    },
+                    {
+                        "name": "customerId",
+                        "in": "query",
+                        "required": false,
+                        "type": "string",
+                        "description": "Checks the per-customer limit, and applies the coupon after the member discount if this customer is a Premium member"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Validation result",
+                        "schema": {
+                            "$ref": "#/definitions/CouponValidation"
+                        }
+                    },
+                    "400": {
+                        "description": "Missing or negative subtotal"
+                    }
+                }
+            }
+        },
+        "/memberships/plan": {
+            "get": {
+                "description": "The Premium plan: fee, period and benefits. Open.",
+                "operationId": "/memberships/plan GET",
+                "produces": [
+                    "application/json"
+                ],
+                "parameters": [],
+                "responses": {
+                    "200": {
+                        "description": "The plan",
+                        "schema": {
+                            "$ref": "#/definitions/MembershipPlan"
+                        }
+                    }
+                }
+            }
+        },
+        "/memberships/{customerId}": {
+            "get": {
+                "description": "A customer's Premium status and savings. Renews an expired auto-renewing membership first (charging the fee).",
+                "operationId": "/memberships/{customerId} GET",
+                "produces": [
+                    "application/json"
+                ],
+                "parameters": [
+                    {
+                        "name": "customerId",
+                        "in": "path",
+                        "required": true,
+                        "type": "string",
+                        "x-example": "6b2cdfaaee11cb0001ddbba5",
+                        "description": "Customer id (letters, digits, _ and -)"
+                    },
+                    {
+                        "name": "X-Internal-Token",
+                        "in": "header",
+                        "required": true,
+                        "type": "string",
+                        "description": "Internal API token (INTERNAL_API_TOKEN), sent by the front-end"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Membership status and savings",
+                        "schema": {
+                            "$ref": "#/definitions/Membership"
+                        }
+                    },
+                    "400": {
+                        "description": "Malformed customer id"
+                    },
+                    "403": {
+                        "description": "Missing or wrong X-Internal-Token"
+                    },
+                    "503": {
+                        "description": "No internal token configured: membership is disabled"
+                    }
+                }
+            },
+            "put": {
+                "description": "Join Premium: charges the fee to the given card for 12 months, renewed automatically until cancelled. While still a member after cancelling, turns renewal back on without a charge.",
+                "operationId": "/memberships/{customerId} PUT",
+                "produces": [
+                    "application/json"
+                ],
+                "parameters": [
+                    {
+                        "name": "customerId",
+                        "in": "path",
+                        "required": true,
+                        "type": "string",
+                        "x-example": "6b2cdfaaee11cb0001ddbba5",
+                        "description": "Customer id (letters, digits, _ and -)"
+                    },
+                    {
+                        "name": "X-Internal-Token",
+                        "in": "header",
+                        "required": true,
+                        "type": "string",
+                        "description": "Internal API token (INTERNAL_API_TOKEN), sent by the front-end"
+                    },
+                    {
+                        "name": "body",
+                        "in": "body",
+                        "required": false,
+                        "schema": {
+                            "$ref": "#/definitions/MembershipJoin"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Membership status and savings",
+                        "schema": {
+                            "$ref": "#/definitions/Membership"
+                        }
+                    },
+                    "400": {
+                        "description": "Malformed customer id"
+                    },
+                    "403": {
+                        "description": "Missing or wrong X-Internal-Token"
+                    },
+                    "503": {
+                        "description": "No internal token configured: membership is disabled"
+                    },
+                    "406": {
+                        "description": "No address or card given, or the card was declined"
+                    },
+                    "409": {
+                        "description": "A payment for this customer's membership is already in progress"
+                    }
+                },
+                "consumes": [
+                    "application/json"
+                ]
+            },
+            "delete": {
+                "description": "Cancel: stops renewal; member prices continue until expiresAt. Orders already placed keep their prices.",
+                "operationId": "/memberships/{customerId} DELETE",
+                "produces": [
+                    "application/json"
+                ],
+                "parameters": [
+                    {
+                        "name": "customerId",
+                        "in": "path",
+                        "required": true,
+                        "type": "string",
+                        "x-example": "6b2cdfaaee11cb0001ddbba5",
+                        "description": "Customer id (letters, digits, _ and -)"
+                    },
+                    {
+                        "name": "X-Internal-Token",
+                        "in": "header",
+                        "required": true,
+                        "type": "string",
+                        "description": "Internal API token (INTERNAL_API_TOKEN), sent by the front-end"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Membership status and savings",
+                        "schema": {
+                            "$ref": "#/definitions/Membership"
+                        }
+                    },
+                    "400": {
+                        "description": "Malformed customer id"
+                    },
+                    "403": {
+                        "description": "Missing or wrong X-Internal-Token"
+                    },
+                    "503": {
+                        "description": "No internal token configured: membership is disabled"
+                    }
+                }
+            }
+        },
+        "/memberships": {
+            "get": {
+                "description": "Management: all memberships (no payment details).",
+                "operationId": "/memberships GET",
+                "produces": [
+                    "application/json"
+                ],
+                "parameters": [
+                    {
+                        "name": "X-Admin-Token",
+                        "in": "header",
+                        "required": true,
+                        "type": "string",
+                        "description": "Admin token (COUPONS_ADMIN_TOKEN)"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Memberships",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/MembershipStatus"
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Missing or wrong X-Admin-Token, or no admin token configured"
+                    }
+                }
+            }
+        },
+        "/memberships/report": {
+            "get": {
+                "description": "Management: member counts, fees collected and member savings.",
+                "operationId": "/memberships/report GET",
+                "produces": [
+                    "application/json"
+                ],
+                "parameters": [
+                    {
+                        "name": "X-Admin-Token",
+                        "in": "header",
+                        "required": true,
+                        "type": "string",
+                        "description": "Admin token (COUPONS_ADMIN_TOKEN)"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Report",
+                        "schema": {
+                            "$ref": "#/definitions/MembershipReport"
+                        }
+                    },
+                    "403": {
+                        "description": "Missing or wrong X-Admin-Token, or no admin token configured"
+                    }
+                }
+            }
+        },
+        "/memberships/{customerId}/grant": {
+            "post": {
+                "description": "Management: give months of membership free of charge (added to a current membership).",
+                "operationId": "/memberships/{customerId}/grant POST",
+                "produces": [
+                    "application/json"
+                ],
+                "parameters": [
+                    {
+                        "name": "customerId",
+                        "in": "path",
+                        "required": true,
+                        "type": "string",
+                        "x-example": "6b2cdfaaee11cb0001ddbba5",
+                        "description": "Customer id (letters, digits, _ and -)"
+                    },
+                    {
+                        "name": "X-Admin-Token",
+                        "in": "header",
+                        "required": true,
+                        "type": "string",
+                        "description": "Admin token (COUPONS_ADMIN_TOKEN)"
+                    },
+                    {
+                        "name": "months",
+                        "in": "query",
+                        "required": false,
+                        "type": "integer",
+                        "x-example": 1,
+                        "description": "1 to 36 (default 1)"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Membership after the grant",
+                        "schema": {
+                            "$ref": "#/definitions/Membership"
+                        }
+                    },
+                    "403": {
+                        "description": "Missing or wrong X-Admin-Token, or no admin token configured"
+                    },
+                    "400": {
+                        "description": "months out of range, or malformed customer id"
+                    }
+                }
+            }
+        },
+        "/memberships/{customerId}/revoke": {
+            "post": {
+                "description": "Management: end a membership now, with no renewal (no refund).",
+                "operationId": "/memberships/{customerId}/revoke POST",
+                "produces": [
+                    "application/json"
+                ],
+                "parameters": [
+                    {
+                        "name": "customerId",
+                        "in": "path",
+                        "required": true,
+                        "type": "string",
+                        "x-example": "6b2cdfaaee11cb0001ddbba5",
+                        "description": "Customer id (letters, digits, _ and -)"
+                    },
+                    {
+                        "name": "X-Admin-Token",
+                        "in": "header",
+                        "required": true,
+                        "type": "string",
+                        "description": "Admin token (COUPONS_ADMIN_TOKEN)"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Membership after revoking",
+                        "schema": {
+                            "$ref": "#/definitions/Membership"
+                        }
+                    },
+                    "403": {
+                        "description": "Missing or wrong X-Admin-Token, or no admin token configured"
+                    },
+                    "404": {
+                        "description": "The customer has no membership"
                     }
                 }
             }
@@ -253,7 +697,50 @@
                     "type": "string"
                 },
                 "total": {
-                    "type": "number"
+                    "type": "number",
+                    "description": "Amount charged: subtotal - memberDiscount - discount + shipping."
+                },
+                "subtotal": {
+                    "type": "number",
+                    "description": "Sum of item prices when the order was placed. Absent on orders placed before coupons existed."
+                },
+                "discount": {
+                    "type": "number",
+                    "description": "Amount taken off by the coupon (applied after the member discount); 0 when none was used."
+                },
+                "shipping": {
+                    "type": "number",
+                    "description": "Shipping charged: 0 for Premium members."
+                },
+                "couponCode": {
+                    "type": "string",
+                    "x-nullable": true,
+                    "description": "Coupon used, or null."
+                },
+                "couponType": {
+                    "type": "string",
+                    "x-nullable": true,
+                    "enum": [
+                        "FIXED",
+                        "PERCENTAGE",
+                        null
+                    ]
+                },
+                "couponValue": {
+                    "type": "number",
+                    "description": "Coupon's value when used: amount off (FIXED) or percent off (PERCENTAGE)."
+                },
+                "member": {
+                    "type": "boolean",
+                    "description": "True if the customer was a Premium member when the order was placed."
+                },
+                "memberDiscount": {
+                    "type": "number",
+                    "description": "Premium member discount (10% of the subtotal); 0 for non-members."
+                },
+                "shippingWaived": {
+                    "type": "number",
+                    "description": "Standard shipping not charged because of membership; 0 for non-members."
                 }
             },
             "required": [
@@ -354,6 +841,411 @@
                 "_embedded",
                 "_links",
                 "page"
+            ]
+        },
+        "NewOrder": {
+            "type": "object",
+            "properties": {
+                "customer": {
+                    "type": "string",
+                    "format": "uri"
+                },
+                "address": {
+                    "type": "string",
+                    "format": "uri"
+                },
+                "card": {
+                    "type": "string",
+                    "format": "uri"
+                },
+                "items": {
+                    "type": "string",
+                    "format": "uri"
+                },
+                "coupon": {
+                    "type": "string",
+                    "description": "Optional coupon code"
+                }
+            },
+            "required": [
+                "customer",
+                "address",
+                "card",
+                "items"
+            ]
+        },
+        "CouponInput": {
+            "type": "object",
+            "properties": {
+                "code": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_-]{3,32}$"
+                },
+                "type": {
+                    "type": "string",
+                    "enum": [
+                        "FIXED",
+                        "PERCENTAGE"
+                    ]
+                },
+                "value": {
+                    "type": "number",
+                    "description": "Amount off (FIXED, > 0) or percent off (PERCENTAGE, > 0 and <= 100)"
+                },
+                "minOrderValue": {
+                    "type": "number",
+                    "description": "Item subtotal required; 0 for no minimum"
+                },
+                "expiresAt": {
+                    "description": "Last moment the coupon can be used, or null for never. Accepts an ISO-8601 string or epoch milliseconds; returned as epoch milliseconds.",
+                    "x-nullable": true
+                },
+                "active": {
+                    "type": "boolean"
+                },
+                "description": {
+                    "type": "string",
+                    "x-nullable": true
+                },
+                "maxRedemptions": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Total orders that may use the coupon; 0 = unlimited"
+                },
+                "perCustomerLimit": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Orders per customer; 0 = unlimited"
+                }
+            },
+            "required": [
+                "code",
+                "type",
+                "value"
+            ]
+        },
+        "Coupon": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "string"
+                },
+                "code": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_-]{3,32}$"
+                },
+                "type": {
+                    "type": "string",
+                    "enum": [
+                        "FIXED",
+                        "PERCENTAGE"
+                    ]
+                },
+                "value": {
+                    "type": "number",
+                    "description": "Amount off (FIXED, > 0) or percent off (PERCENTAGE, > 0 and <= 100)"
+                },
+                "minOrderValue": {
+                    "type": "number",
+                    "description": "Item subtotal required; 0 for no minimum"
+                },
+                "expiresAt": {
+                    "description": "Last moment the coupon can be used, or null for never. Accepts an ISO-8601 string or epoch milliseconds; returned as epoch milliseconds.",
+                    "x-nullable": true
+                },
+                "active": {
+                    "type": "boolean"
+                },
+                "description": {
+                    "type": "string",
+                    "x-nullable": true
+                },
+                "maxRedemptions": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Total orders that may use the coupon; 0 = unlimited"
+                },
+                "perCustomerLimit": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Orders per customer; 0 = unlimited"
+                },
+                "redemptions": {
+                    "type": "integer",
+                    "description": "Orders placed with the coupon so far (read-only)"
+                }
+            },
+            "required": [
+                "id",
+                "code",
+                "type",
+                "value",
+                "minOrderValue",
+                "active"
+            ]
+        },
+        "CouponValidation": {
+            "type": "object",
+            "properties": {
+                "code": {
+                    "type": "string"
+                },
+                "valid": {
+                    "type": "boolean"
+                },
+                "type": {
+                    "type": "string",
+                    "enum": [
+                        "FIXED",
+                        "PERCENTAGE"
+                    ],
+                    "description": "Present when valid"
+                },
+                "value": {
+                    "type": "number",
+                    "description": "Present when valid"
+                },
+                "subtotal": {
+                    "type": "number",
+                    "description": "Amount the coupon was applied to: the item subtotal less any member discount. Present when valid"
+                },
+                "discount": {
+                    "type": "number",
+                    "description": "0 when not valid"
+                },
+                "message": {
+                    "type": "string"
+                },
+                "memberDiscount": {
+                    "type": "number",
+                    "description": "Premium member discount for this customer (0 if not a member or no customerId)"
+                }
+            },
+            "required": [
+                "code",
+                "valid",
+                "discount",
+                "message"
+            ]
+        },
+        "Membership": {
+            "type": "object",
+            "properties": {
+                "customerId": {
+                    "type": "string"
+                },
+                "member": {
+                    "type": "boolean",
+                    "description": "Gets member prices now"
+                },
+                "since": {
+                    "type": "integer",
+                    "x-nullable": true,
+                    "description": "Start of the current membership (epoch ms), or null"
+                },
+                "expiresAt": {
+                    "type": "integer",
+                    "x-nullable": true,
+                    "description": "End of the period paid for or granted (epoch ms), or null"
+                },
+                "autoRenew": {
+                    "type": "boolean",
+                    "description": "Will be charged again at expiresAt"
+                },
+                "cancelledAt": {
+                    "type": "integer",
+                    "x-nullable": true,
+                    "description": "When renewal was cancelled (epoch ms), or null"
+                },
+                "renewalFailedAt": {
+                    "type": "integer",
+                    "x-nullable": true,
+                    "description": "When the last renewal payment was declined (epoch ms), or null"
+                },
+                "complimentary": {
+                    "type": "boolean",
+                    "description": "Granted by an admin without payment"
+                },
+                "totalPaid": {
+                    "type": "number",
+                    "x-nullable": true,
+                    "description": "Membership fees charged so far"
+                },
+                "fee": {
+                    "type": "number"
+                },
+                "months": {
+                    "type": "integer"
+                },
+                "discountPercent": {
+                    "type": "number"
+                },
+                "freeShipping": {
+                    "type": "boolean"
+                },
+                "standardShipping": {
+                    "type": "number"
+                },
+                "savings": {
+                    "type": "number",
+                    "description": "Member discount plus shipping waived, over all orders placed as a member"
+                },
+                "memberOrders": {
+                    "type": "integer",
+                    "description": "Orders placed as a member"
+                }
+            },
+            "required": [
+                "customerId",
+                "member",
+                "autoRenew",
+                "complimentary",
+                "totalPaid",
+                "fee",
+                "months",
+                "discountPercent",
+                "freeShipping",
+                "standardShipping",
+                "savings",
+                "memberOrders"
+            ]
+        },
+        "MembershipStatus": {
+            "type": "object",
+            "properties": {
+                "customerId": {
+                    "type": "string"
+                },
+                "member": {
+                    "type": "boolean",
+                    "description": "Gets member prices now"
+                },
+                "since": {
+                    "type": "integer",
+                    "x-nullable": true,
+                    "description": "Start of the current membership (epoch ms), or null"
+                },
+                "expiresAt": {
+                    "type": "integer",
+                    "x-nullable": true,
+                    "description": "End of the period paid for or granted (epoch ms), or null"
+                },
+                "autoRenew": {
+                    "type": "boolean",
+                    "description": "Will be charged again at expiresAt"
+                },
+                "cancelledAt": {
+                    "type": "integer",
+                    "x-nullable": true,
+                    "description": "When renewal was cancelled (epoch ms), or null"
+                },
+                "renewalFailedAt": {
+                    "type": "integer",
+                    "x-nullable": true,
+                    "description": "When the last renewal payment was declined (epoch ms), or null"
+                },
+                "complimentary": {
+                    "type": "boolean",
+                    "description": "Granted by an admin without payment"
+                },
+                "totalPaid": {
+                    "type": "number",
+                    "x-nullable": true,
+                    "description": "Membership fees charged so far"
+                }
+            },
+            "required": [
+                "customerId",
+                "member",
+                "autoRenew",
+                "complimentary"
+            ]
+        },
+        "MembershipPlan": {
+            "type": "object",
+            "properties": {
+                "fee": {
+                    "type": "number"
+                },
+                "months": {
+                    "type": "integer"
+                },
+                "discountPercent": {
+                    "type": "number"
+                },
+                "freeShipping": {
+                    "type": "boolean"
+                },
+                "standardShipping": {
+                    "type": "number"
+                }
+            },
+            "required": [
+                "fee",
+                "months",
+                "discountPercent",
+                "freeShipping",
+                "standardShipping"
+            ]
+        },
+        "MembershipJoin": {
+            "type": "object",
+            "properties": {
+                "customer": {
+                    "type": "string",
+                    "description": "Customer link (user service)"
+                },
+                "address": {
+                    "type": "string",
+                    "description": "Address link"
+                },
+                "card": {
+                    "type": "string",
+                    "description": "Card link to charge"
+                }
+            }
+        },
+        "MembershipReport": {
+            "type": "object",
+            "properties": {
+                "currentMembers": {
+                    "type": "integer"
+                },
+                "renewing": {
+                    "type": "integer"
+                },
+                "cancelledEndingLater": {
+                    "type": "integer"
+                },
+                "complimentary": {
+                    "type": "integer"
+                },
+                "ended": {
+                    "type": "integer"
+                },
+                "endedAfterFailedRenewal": {
+                    "type": "integer"
+                },
+                "memberOrders": {
+                    "type": "integer"
+                },
+                "feesCollected": {
+                    "type": "number"
+                },
+                "memberSavings": {
+                    "type": "number"
+                }
+            },
+            "required": [
+                "currentMembers",
+                "renewing",
+                "cancelledEndingLater",
+                "complimentary",
+                "ended",
+                "endedAfterFailedRenewal",
+                "memberOrders",
+                "feesCollected",
+                "memberSavings"
             ]
         }
     }

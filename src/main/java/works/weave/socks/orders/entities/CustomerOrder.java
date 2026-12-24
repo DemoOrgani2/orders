@@ -36,7 +36,32 @@ public class CustomerOrder {
 
     private Date date = Calendar.getInstance().getTime();
 
+    /** Amount charged: subtotal - discount + shipping. */
     private float total;
+
+    /** Sum of item prices at the time of the order. */
+    private float subtotal;
+
+    private float shipping;
+
+    /** Amount taken off the subtotal by the coupon; 0 when no coupon was used. */
+    private float discount;
+
+    /** Snapshot of the coupon used, so history stays correct if the coupon later changes. Null if none. */
+    private String couponCode;
+
+    private String couponType;
+
+    private float couponValue;
+
+    /** True if the customer was a premium member when the order was placed. */
+    private boolean member;
+
+    /** Premium member discount taken off the items (before any coupon); 0 for non-members. */
+    private float memberDiscount;
+
+    /** Standard shipping that was not charged because of membership; 0 for non-members. */
+    private float shippingWaived;
 
     public CustomerOrder() {
     }
@@ -64,6 +89,13 @@ public class CustomerOrder {
                 ", card=" + card +
                 ", items=" + items +
                 ", date=" + date +
+                ", subtotal=" + subtotal +
+                ", member=" + member +
+                ", memberDiscount=" + memberDiscount +
+                ", discount=" + discount +
+                ", couponCode='" + couponCode + '\'' +
+                ", shipping=" + shipping +
+                ", total=" + total +
                 '}';
     }
 
@@ -143,5 +175,77 @@ public class CustomerOrder {
 
     public void setTotal(float total) {
         this.total = total;
+    }
+
+    public float getSubtotal() {
+        return subtotal;
+    }
+
+    public void setSubtotal(float subtotal) {
+        this.subtotal = subtotal;
+    }
+
+    public float getShipping() {
+        return shipping;
+    }
+
+    public void setShipping(float shipping) {
+        this.shipping = shipping;
+    }
+
+    public float getDiscount() {
+        return discount;
+    }
+
+    public void setDiscount(float discount) {
+        this.discount = discount;
+    }
+
+    public String getCouponCode() {
+        return couponCode;
+    }
+
+    public void setCouponCode(String couponCode) {
+        this.couponCode = couponCode;
+    }
+
+    public String getCouponType() {
+        return couponType;
+    }
+
+    public void setCouponType(String couponType) {
+        this.couponType = couponType;
+    }
+
+    public float getCouponValue() {
+        return couponValue;
+    }
+
+    public void setCouponValue(float couponValue) {
+        this.couponValue = couponValue;
+    }
+
+    public boolean isMember() {
+        return member;
+    }
+
+    public void setMember(boolean member) {
+        this.member = member;
+    }
+
+    public float getMemberDiscount() {
+        return memberDiscount;
+    }
+
+    public void setMemberDiscount(float memberDiscount) {
+        this.memberDiscount = memberDiscount;
+    }
+
+    public float getShippingWaived() {
+        return shippingWaived;
+    }
+
+    public void setShippingWaived(float shippingWaived) {
+        this.shippingWaived = shippingWaived;
     }
 }

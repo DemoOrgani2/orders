@@ -16,10 +16,15 @@ import works.weave.socks.orders.entities.*;
 import works.weave.socks.orders.repositories.CustomerOrderRepository;
 import works.weave.socks.orders.resources.NewOrderResource;
 import works.weave.socks.orders.services.AsyncGetService;
+import works.weave.socks.orders.services.CouponService;
+import works.weave.socks.orders.services.MembershipService;
+import works.weave.socks.orders.values.AppliedDiscount;
 import works.weave.socks.orders.values.PaymentRequest;
 import works.weave.socks.orders.values.PaymentResponse;
 
 import java.io.IOException;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.util.Calendar;
 import java.util.List;
 import java.util.concurrent.ExecutionException;
@@ -42,6 +47,12 @@ public class OrdersController {
 
     @Autowired
     private CustomerOrderRepository customerOrderRepository;
+
+    @Autowired
+    private CouponService couponService;
+
+    @Autowired
+    private MembershipService membershipService;
 
     @Value(value = "${http.timeout:5}")
     private long timeout;
@@ -73,51 +84,99 @@ public class OrdersController {
             });
             LOG.debug("End of calls.");
 
-            float amount = calculateTotal(itemsFuture.get(timeout, TimeUnit.SECONDS));
-
-            // Call payment service to make sure they've paid
-            PaymentRequest paymentRequest = new PaymentRequest(
-                    addressFuture.get(timeout, TimeUnit.SECONDS).getContent(),
-                    cardFuture.get(timeout, TimeUnit.SECONDS).getContent(),
-                    customerFuture.get(timeout, TimeUnit.SECONDS).getContent(),
-                    amount);
-            LOG.info("Sending payment request: " + paymentRequest);
-            Future<PaymentResponse> paymentFuture = asyncGetService.postResource(
-                    config.getPaymentUri(),
-                    paymentRequest,
-                    new ParameterizedTypeReference<PaymentResponse>() {
-                    });
-            PaymentResponse paymentResponse = paymentFuture.get(timeout, TimeUnit.SECONDS);
-            LOG.info("Received payment response: " + paymentResponse);
-            if (paymentResponse == null) {
-                throw new PaymentDeclinedException("Unable to parse authorisation packet");
+            List<Item> items = itemsFuture.get(timeout, TimeUnit.SECONDS);
+            if (items == null || items.isEmpty()) {
+                throw new InvalidOrderException("Invalid order request. The cart is empty.");
             }
-            if (!paymentResponse.isAuthorised()) {
-                throw new PaymentDeclinedException(paymentResponse.getMessage());
+            for (Item i : items) {
+                if (i.getQuantity() <= 0 || i.getUnitPrice() < 0) {
+                    throw new InvalidOrderException("Invalid order request. Item quantities must be at least 1.");
+                }
             }
-
-            // Ship
+            BigDecimal subtotal = calculateSubtotal(items);
             String customerId = parseId(customerFuture.get(timeout, TimeUnit.SECONDS).getId().getHref());
-            Future<Shipment> shipmentFuture = asyncGetService.postResource(config.getShippingUri(), new Shipment
-                    (customerId), new ParameterizedTypeReference<Shipment>() {
-            });
 
-            CustomerOrder order = new CustomerOrder(
-                    null,
-                    customerId,
-                    customerFuture.get(timeout, TimeUnit.SECONDS).getContent(),
-                    addressFuture.get(timeout, TimeUnit.SECONDS).getContent(),
-                    cardFuture.get(timeout, TimeUnit.SECONDS).getContent(),
-                    itemsFuture.get(timeout, TimeUnit.SECONDS),
-                    shipmentFuture.get(timeout, TimeUnit.SECONDS),
-                    Calendar.getInstance().getTime(),
-                    amount);
-            LOG.debug("Received data: " + order.toString());
+            // Premium members: 10% off the items, then free shipping. Decided here, never by the client.
+            // Renews an expired auto-renewing membership first (charging the fee), so the order gets the right price.
+            boolean member = membershipService.isMemberRenewing(customerId, Calendar.getInstance().getTime());
+            BigDecimal memberDiscount = member ? MembershipService.memberDiscount(subtotal) : BigDecimal.ZERO.setScale(2);
+            BigDecimal shipping = MembershipService.shippingFor(member);
+            BigDecimal afterMemberDiscount = subtotal.subtract(memberDiscount);
 
-            CustomerOrder savedOrder = customerOrderRepository.save(order);
-            LOG.debug("Saved order: " + savedOrder);
+            // Check the coupon before taking payment, so a bad code never results in a charge. It stacks on
+            // the member price; its minimum order is checked against the item subtotal.
+            AppliedDiscount appliedDiscount = null;
+            BigDecimal discount = BigDecimal.ZERO.setScale(2);
+            if (item.coupon != null && !item.coupon.trim().isEmpty()) {
+                appliedDiscount = couponService.apply(item.coupon, subtotal, afterMemberDiscount, customerId,
+                        Calendar.getInstance().getTime());
+                discount = appliedDiscount.getDiscount();
+                // Use up the coupon atomically before charging; given back below if the order fails.
+                couponService.reserve(appliedDiscount.getCode(), customerId);
+                LOG.info("Applying coupon " + appliedDiscount.getCode() + ": -" + discount);
+            }
+            boolean completed = false;
+            try {
+                float amount = afterMemberDiscount.subtract(discount).add(shipping).floatValue();
 
-            return savedOrder;
+                // Call payment service to make sure they've paid
+                PaymentRequest paymentRequest = new PaymentRequest(
+                        addressFuture.get(timeout, TimeUnit.SECONDS).getContent(),
+                        cardFuture.get(timeout, TimeUnit.SECONDS).getContent(),
+                        customerFuture.get(timeout, TimeUnit.SECONDS).getContent(),
+                        amount);
+                LOG.info("Sending payment request: " + paymentRequest);
+                Future<PaymentResponse> paymentFuture = asyncGetService.postResource(
+                        config.getPaymentUri(),
+                        paymentRequest,
+                        new ParameterizedTypeReference<PaymentResponse>() {
+                        });
+                PaymentResponse paymentResponse = paymentFuture.get(timeout, TimeUnit.SECONDS);
+                LOG.info("Received payment response: " + paymentResponse);
+                if (paymentResponse == null) {
+                    throw new PaymentDeclinedException("Unable to parse authorisation packet");
+                }
+                if (!paymentResponse.isAuthorised()) {
+                    throw new PaymentDeclinedException(paymentResponse.getMessage());
+                }
+
+                // Ship
+                Future<Shipment> shipmentFuture = asyncGetService.postResource(config.getShippingUri(), new Shipment
+                        (customerId), new ParameterizedTypeReference<Shipment>() {
+                });
+
+                CustomerOrder order = new CustomerOrder(
+                        null,
+                        customerId,
+                        customerFuture.get(timeout, TimeUnit.SECONDS).getContent(),
+                        addressFuture.get(timeout, TimeUnit.SECONDS).getContent(),
+                        cardFuture.get(timeout, TimeUnit.SECONDS).getContent(),
+                        items,
+                        shipmentFuture.get(timeout, TimeUnit.SECONDS),
+                        Calendar.getInstance().getTime(),
+                        amount);
+                order.setSubtotal(subtotal.floatValue());
+                order.setShipping(shipping.floatValue());
+                order.setDiscount(discount.floatValue());
+                order.setMember(member);
+                order.setMemberDiscount(memberDiscount.floatValue());
+                order.setShippingWaived(member ? MembershipService.STANDARD_SHIPPING.floatValue() : 0f);
+                if (appliedDiscount != null) {
+                    order.setCouponCode(appliedDiscount.getCode());
+                    order.setCouponType(appliedDiscount.getType().name());
+                    order.setCouponValue(appliedDiscount.getValue().floatValue());
+                }
+                LOG.debug("Received data: " + order.toString());
+
+                CustomerOrder savedOrder = customerOrderRepository.save(order);
+                LOG.debug("Saved order: " + savedOrder);
+                completed = true;
+                return savedOrder;
+            } finally {
+                if (!completed && appliedDiscount != null) {
+                    couponService.release(appliedDiscount.getCode(), customerId);
+                }
+            }
         } catch (TimeoutException e) {
             throw new IllegalStateException("Unable to create order due to timeout from one of the services.", e);
         } catch (InterruptedException | IOException | ExecutionException e) {
@@ -151,12 +210,12 @@ public class OrdersController {
 //        return ResponseEntity.ok(resources);
 //    }
 
-    private float calculateTotal(List<Item> items) {
-        float amount = 0F;
-        float shipping = 4.99F;
-        amount += items.stream().mapToDouble(i -> i.getQuantity() * i.getUnitPrice()).sum();
-        amount += shipping;
-        return amount;
+    private BigDecimal calculateSubtotal(List<Item> items) {
+        BigDecimal subtotal = BigDecimal.ZERO;
+        for (Item i : items) {
+            subtotal = subtotal.add(CouponService.money(i.getUnitPrice()).multiply(BigDecimal.valueOf(i.getQuantity())));
+        }
+        return subtotal.setScale(2, RoundingMode.HALF_UP);
     }
 
     @ResponseStatus(value = HttpStatus.NOT_ACCEPTABLE)

@@ -13,4 +13,6 @@ public class NewOrderResource {
     public URI card;
     @URL
     public URI items;
+    /** Optional coupon code. */
+    public String coupon;
 }

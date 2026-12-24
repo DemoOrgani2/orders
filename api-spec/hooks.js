@@ -95,3 +95,25 @@ hooks.before("/orders > GET", function(transaction, done) {
     transaction.request.headers["Accept"] = "*/*";
     done();
 })
+
+// The coupon admin endpoints need the token the orders service was started with (COUPONS_ADMIN_TOKEN).
+hooks.before("/coupons > GET", function(transaction, done) {
+    transaction.request.headers['X-Coupon-Admin-Token'] = process.env.COUPONS_ADMIN_TOKEN || '';
+    done();
+});
+
+hooks.before("/coupons > POST", function(transaction, done) {
+    transaction.request.headers['Content-Type'] = 'application/json';
+    transaction.request.headers['X-Coupon-Admin-Token'] = process.env.COUPONS_ADMIN_TOKEN || '';
+    transaction.request.body = JSON.stringify({
+        "code": "DREDD10",
+        "type": "PERCENTAGE",
+        "value": 10,
+        "minOrderValue": 20,
+        "expiresAt": null,
+        "description": "10% off orders of $20 or more",
+        "maxRedemptions": 100,
+        "perCustomerLimit": 1
+    });
+    done();
+});
