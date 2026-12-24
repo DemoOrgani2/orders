@@ -46,8 +46,9 @@ public class CouponService {
     }
 
     /**
-     * One message for every code that cannot be used for reasons the shopper cannot fix (unknown, inactive,
-     * expired, fully redeemed), so the answers do not reveal which codes exist.
+     * One message for every code that cannot be used (unknown, inactive, expired, fully redeemed, below its
+     * minimum order), so the answers do not reveal which codes exist. Only "already used" differs, and only a
+     * customer who has used the code sees it.
      */
     private static InvalidCouponException notValid(String code) {
         return new InvalidCouponException("Coupon " + code + " is not valid.");
@@ -96,9 +97,8 @@ public class CouponService {
         }
         BigDecimal minimum = money(coupon.getMinOrderValue());
         if (subtotal.compareTo(minimum) < 0) {
-            throw new InvalidCouponException("Coupon " + code + " requires a minimum order of $"
-                    + minimum.toPlainString() + " (your items total $"
-                    + subtotal.setScale(2, RoundingMode.HALF_UP).toPlainString() + ").");
+            // Same answer as an unknown code: a specific message here would confirm that the code exists.
+            throw notValid(code);
         }
 
         BigDecimal base = discountBase.setScale(2, RoundingMode.HALF_UP);

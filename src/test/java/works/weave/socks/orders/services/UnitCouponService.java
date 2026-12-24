@@ -82,8 +82,8 @@ public class UnitCouponService {
         // A member's $45.00 price must not make a $50.00 basket miss a $50 minimum.
         stub("SOCKS20", DiscountType.PERCENTAGE, 20F, 50F, null);
         assertEquals(d("9.00"), service.apply("SOCKS20", d("50.00"), d("45.00"), null, now).getDiscount());
-        assertTrue(messageOf(() -> service.apply("SOCKS20", d("49.99"), d("44.99"), null, now))
-                .contains("your items total $49.99"));
+        assertEquals("Coupon SOCKS20 is not valid.",
+                messageOf(() -> service.apply("SOCKS20", d("49.99"), d("44.99"), null, now)));
     }
 
     @Test

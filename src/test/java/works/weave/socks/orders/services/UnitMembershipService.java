@@ -197,6 +197,13 @@ public class UnitMembershipService {
     }
 
     @Test
+    public void cancellingADueRenewalStopsIt() {
+        stored(membership(new Date(now.getTime() - DAY), true));
+        service.cancel(CUSTOMER, now);
+        assertEquals(false, lastSet().get("autoRenew"));
+    }
+
+    @Test
     public void cancelWithoutMembershipDoesNothing() {
         assertNull(service.cancel(CUSTOMER, now));
         verify(mongo, never()).updateFirst(any(Query.class), any(Update.class), eq(Membership.class));
@@ -210,10 +217,14 @@ public class UnitMembershipService {
         verify(charger).charge(C, A, K, fee);
         ArgumentCaptor<Update> claim = ArgumentCaptor.forClass(Update.class);
         verify(mongo).findAndModify(any(Query.class), claim.capture(), any(FindAndModifyOptions.class), eq(Membership.class));
-        assertEquals(MembershipService.addMonths(now, 12), ((DBObject) claim.getValue().getUpdateObject().get("$set")).get("expiresAt"));
+        DBObject claimSet = (DBObject) claim.getValue().getUpdateObject().get("$set");
+        assertEquals("claim marks the renewal pending", now, claimSet.get("renewPendingSince"));
+        assertFalse("no member prices until paid", claimSet.containsField("expiresAt"));
         ArgumentCaptor<Update> paid = ArgumentCaptor.forClass(Update.class);
         verify(mongo).updateFirst(any(Query.class), paid.capture(), eq(Membership.class));
-        assertEquals(9.99, ((DBObject) paid.getValue().getUpdateObject().get("$inc")).get("totalPaid"));
+        DBObject obj = paid.getValue().getUpdateObject();
+        assertEquals(MembershipService.addMonths(now, 12), ((DBObject) obj.get("$set")).get("expiresAt"));
+        assertEquals(9.99, ((DBObject) obj.get("$inc")).get("totalPaid"));
     }
 
     @Test
@@ -225,17 +236,116 @@ public class UnitMembershipService {
     }
 
     @Test
+    public void renewalInProgressGivesNoMemberPrices() {
+        Membership m = membership(new Date(now.getTime() - DAY), true);
+        m.setRenewPendingSince(new Date(now.getTime() - 1000));
+        stored(m);
+        assertFalse(service.isMemberRenewing(CUSTOMER, now));
+        verifyZeroInteractions(charger);
+    }
+
+    @Test
     public void declinedRenewalEndsMembership() {
-        Date oldExpiry = new Date(now.getTime() - DAY);
-        stored(membership(oldExpiry, true));
+        stored(membership(new Date(now.getTime() - DAY), true));
         claimSucceeds(new Membership());
         doThrow(new MembershipCharger.PaymentFailedException("declined"))
                 .when(charger).charge(anyString(), anyString(), anyString(), any(BigDecimal.class));
         service.refresh(CUSTOMER, now);
         DBObject set = lastSet();
-        assertEquals(oldExpiry, set.get("expiresAt"));
+        assertFalse("expiry not extended", set.containsField("expiresAt"));
         assertEquals(false, set.get("autoRenew"));
         assertEquals(now, set.get("renewalFailedAt"));
+    }
+
+    @Test
+    public void unknownRenewalOutcomeGrantsPeriodAndStopsCharging() {
+        stored(membership(new Date(now.getTime() - DAY), true));
+        claimSucceeds(new Membership());
+        doThrow(new MembershipCharger.PaymentUncertainException("timeout"))
+                .when(charger).charge(anyString(), anyString(), anyString(), any(BigDecimal.class));
+        service.refresh(CUSTOMER, now);
+        ArgumentCaptor<Update> update = ArgumentCaptor.forClass(Update.class);
+        verify(mongo).updateFirst(any(Query.class), update.capture(), eq(Membership.class));
+        DBObject obj = update.getValue().getUpdateObject();
+        DBObject set = (DBObject) obj.get("$set");
+        assertEquals(MembershipService.addMonths(now, 12), set.get("expiresAt"));
+        assertEquals(now, set.get("paymentUncertainAt"));
+        assertNull("fee not recorded as paid", obj.get("$inc"));
+
+        Membership flagged = membership(new Date(now.getTime() - DAY), true);
+        flagged.setPaymentUncertainAt(now);
+        assertFalse("no renewal while a payment is unconfirmed", MembershipService.isRenewalDue(flagged, now));
+    }
+
+    @Test
+    public void renewalThatNeverFinishedIsFlaggedNotRetried() {
+        Membership m = membership(new Date(now.getTime() - DAY), true);
+        Date started = new Date(now.getTime() - MembershipService.PENDING_TIMEOUT_MS - 1);
+        m.setRenewPendingSince(started);
+        stored(m);
+        service.refresh(CUSTOMER, now);
+        verifyZeroInteractions(charger);
+        assertEquals(started, lastSet().get("paymentUncertainAt"));
+    }
+
+    @Test
+    public void previewTreatsDueRenewalAsMember() {
+        stored(membership(new Date(now.getTime() - DAY), true));
+        assertTrue(service.isMemberForPreview(CUSTOMER, now));
+        assertFalse(service.isMember(CUSTOMER, now));
+        stored(membership(new Date(now.getTime() - DAY), false));
+        assertFalse("cancelled and expired", service.isMemberForPreview(CUSTOMER, now));
+    }
+
+    @Test
+    public void joinIsRefusedWhileAPaymentIsUnconfirmed() {
+        Membership m = membership(new Date(now.getTime() - DAY), true);
+        m.setPaymentUncertainAt(new Date(now.getTime() - DAY));
+        stored(m);
+        try {
+            service.join(CUSTOMER, C, A, K, now);
+            fail("expected PaymentInProgressException");
+        } catch (MembershipService.PaymentInProgressException expected) {
+        }
+        verifyZeroInteractions(charger);
+    }
+
+    @Test
+    public void joinWithUnknownPaymentOutcomeGrantsYearAndFlagsIt() {
+        claimSucceeds(new Membership());
+        doThrow(new MembershipCharger.PaymentUncertainException("timeout"))
+                .when(charger).charge(anyString(), anyString(), anyString(), any(BigDecimal.class));
+        service.join(CUSTOMER, C, A, K, now);
+        ArgumentCaptor<Update> update = ArgumentCaptor.forClass(Update.class);
+        verify(mongo).updateFirst(any(Query.class), update.capture(), eq(Membership.class));
+        DBObject obj = update.getValue().getUpdateObject();
+        assertEquals(now, ((DBObject) obj.get("$set")).get("paymentUncertainAt"));
+        assertEquals(MembershipService.addMonths(now, 12), ((DBObject) obj.get("$set")).get("expiresAt"));
+        assertNull("fee not recorded as paid", obj.get("$inc"));
+    }
+
+    @Test
+    public void confirmingPaymentRecordsFeeOrEndsPeriod() {
+        Membership m = membership(new Date(now.getTime() + DAY), true);
+        m.setPaymentUncertainAt(now);
+        stored(m);
+        service.confirmPayment(CUSTOMER, true, now);
+        ArgumentCaptor<Update> update = ArgumentCaptor.forClass(Update.class);
+        verify(mongo).updateFirst(any(Query.class), update.capture(), eq(Membership.class));
+        assertEquals(9.99, ((DBObject) update.getValue().getUpdateObject().get("$inc")).get("totalPaid"));
+
+        reset(mongo);
+        stored(m);
+        service.confirmPayment(CUSTOMER, false, now);
+        DBObject set = lastSet();
+        assertEquals(now, set.get("expiresAt"));
+        assertEquals(false, set.get("autoRenew"));
+    }
+
+    @Test(expected = MembershipService.InvalidRequestException.class)
+    public void confirmingWithoutUnconfirmedPaymentIsRefused() {
+        stored(membership(new Date(now.getTime() + DAY), true));
+        service.confirmPayment(CUSTOMER, true, now);
     }
 
     @Test

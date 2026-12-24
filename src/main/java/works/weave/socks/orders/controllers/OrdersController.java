@@ -26,6 +26,7 @@ import java.io.IOException;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.Calendar;
+import java.util.Date;
 import java.util.List;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
@@ -97,8 +98,15 @@ public class OrdersController {
             String customerId = parseId(customerFuture.get(timeout, TimeUnit.SECONDS).getId().getHref());
 
             // Premium members: 10% off the items, then free shipping. Decided here, never by the client.
-            // Renews an expired auto-renewing membership first (charging the fee), so the order gets the right price.
-            boolean member = membershipService.isMemberRenewing(customerId, Calendar.getInstance().getTime());
+            // A membership that is due renews now (charging the fee), so the order gets the right price. If the shopper
+            // was shown member prices for a renewal that then did not go through, do not place the order at other prices.
+            Date now = Calendar.getInstance().getTime();
+            boolean renewalWasDue = MembershipService.isRenewalDue(membershipService.find(customerId), now);
+            boolean member = membershipService.isMemberRenewing(customerId, now);
+            if (renewalWasDue && !member) {
+                throw new InvalidOrderException("Your Premium renewal could not be completed, so member prices no "
+                        + "longer apply. Your order was not placed: please check your basket.");
+            }
             BigDecimal memberDiscount = member ? MembershipService.memberDiscount(subtotal) : BigDecimal.ZERO.setScale(2);
             BigDecimal shipping = MembershipService.shippingFor(member);
             BigDecimal afterMemberDiscount = subtotal.subtract(memberDiscount);

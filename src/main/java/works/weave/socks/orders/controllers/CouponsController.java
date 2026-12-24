@@ -73,7 +73,7 @@ public class CouponsController {
         body.put("code", shown.length() > 32 ? shown.substring(0, 32) : shown);
         // Same order as checkout: the member discount first, then the coupon on what is left.
         BigDecimal itemsSubtotal = subtotal.setScale(2, RoundingMode.HALF_UP);
-        BigDecimal memberDiscount = membershipService.isMember(customerId, new Date())
+        BigDecimal memberDiscount = membershipService.isMemberForPreview(customerId, new Date())
                 ? MembershipService.memberDiscount(itemsSubtotal) : BigDecimal.ZERO.setScale(2);
         body.put("memberDiscount", memberDiscount);
         try {

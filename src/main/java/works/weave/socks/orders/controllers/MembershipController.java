@@ -18,9 +18,11 @@ import java.util.Map;
  * <ul>
  * <li>Plan: GET /memberships/plan (open: fee and benefits).</li>
  * <li>One customer, for the front-end acting for that logged-in customer (header X-Internal-Token):
- * GET status and savings, PUT to join (body: customer, address and card links to charge), DELETE to cancel.</li>
+ * GET status and savings (read-only: never charges), PUT to join (body: customer, address and card links to
+ * charge), DELETE to cancel. Renewals are charged only when an order is placed.</li>
  * <li>Management (header X-Admin-Token): GET /memberships, GET /memberships/report,
- * POST /memberships/{id}/grant?months=N, POST /memberships/{id}/revoke.</li>
+ * POST /memberships/{id}/grant?months=N, POST /memberships/{id}/revoke,
+ * POST /memberships/{id}/payment?paid=true|false (settle a payment whose outcome was unknown).</li>
  * </ul>
  */
 @RestController
@@ -56,7 +58,7 @@ public class MembershipController {
                                    @PathVariable("customerId") String customerId) {
         tokens.requireInternal(token);
         Date now = new Date();
-        return describe(customerId, membershipService.refresh(customerId, now), now);
+        return describe(customerId, membershipService.find(customerId), now);
     }
 
     @RequestMapping(path = "/{customerId}", method = RequestMethod.PUT, produces = MediaType.APPLICATION_JSON_VALUE)
@@ -115,6 +117,15 @@ public class MembershipController {
         return describe(customerId, revoked, now);
     }
 
+    @RequestMapping(path = "/{customerId}/payment", method = RequestMethod.POST, produces = MediaType.APPLICATION_JSON_VALUE)
+    public Map<String, Object> confirmPayment(@RequestHeader(value = ApiTokens.ADMIN_HEADER, required = false) String token,
+                                              @PathVariable("customerId") String customerId,
+                                              @RequestParam("paid") boolean paid) {
+        tokens.requireAdmin(token);
+        Date now = new Date();
+        return describe(customerId, membershipService.confirmPayment(customerId, paid, now), now);
+    }
+
     @ResponseStatus(value = org.springframework.http.HttpStatus.NOT_FOUND)
     public static class NotFoundException extends RuntimeException {
         public NotFoundException(String s) {
@@ -134,6 +145,8 @@ public class MembershipController {
         body.put("cancelledAt", m != null ? m.getCancelledAt() : null);
         body.put("renewalFailedAt", m != null ? m.getRenewalFailedAt() : null);
         body.put("complimentary", m != null && m.isComplimentary());
+        body.put("renewalDue", MembershipService.isRenewalDue(m, now));
+        body.put("paymentUncertainAt", m != null ? m.getPaymentUncertainAt() : null);
         body.put("totalPaid", m != null ? works.weave.socks.orders.services.CouponService.money(m.getTotalPaid()) : null);
         return body;
     }

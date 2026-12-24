@@ -9,9 +9,16 @@ import java.math.BigDecimal;
 public interface MembershipCharger {
 
     /**
-     * @throws PaymentFailedException if the payment was declined or could not be completed
+     * @throws PaymentFailedException    if the card was declined, or the payment could not be sent (no charge made)
+     * @throws PaymentUncertainException if the payment was sent but no answer came back (it may have gone through)
      */
     void charge(String customerHref, String addressHref, String cardHref, BigDecimal amount);
+
+    class PaymentUncertainException extends IllegalStateException {
+        public PaymentUncertainException(String s) {
+            super(s);
+        }
+    }
 
     @ResponseStatus(value = HttpStatus.NOT_ACCEPTABLE)
     class PaymentFailedException extends IllegalStateException {

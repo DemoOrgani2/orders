@@ -36,7 +36,7 @@ public class PaymentServiceCharger implements MembershipCharger {
 
     @Override
     public void charge(String customerHref, String addressHref, String cardHref, BigDecimal amount) {
-        PaymentResponse response;
+        PaymentRequest request;
         try {
             Future<Resource<Customer>> customer = asyncGetService.getResource(new URI(customerHref),
                     new TypeReferences.ResourceType<Customer>() {
@@ -47,18 +47,26 @@ public class PaymentServiceCharger implements MembershipCharger {
             Future<Resource<Card>> card = asyncGetService.getResource(new URI(cardHref),
                     new TypeReferences.ResourceType<Card>() {
                     });
-            PaymentRequest request = new PaymentRequest(
+            request = new PaymentRequest(
                     address.get(timeout, TimeUnit.SECONDS).getContent(),
                     card.get(timeout, TimeUnit.SECONDS).getContent(),
                     customer.get(timeout, TimeUnit.SECONDS).getContent(),
                     amount.floatValue());
+        } catch (Exception e) {
+            // Nothing was sent to the payment service, so nothing was charged.
+            LOG.warn("Membership payment not sent: " + e);
+            throw new PaymentFailedException("The membership payment could not be completed. Please try again.");
+        }
+        PaymentResponse response;
+        try {
             LOG.info("Charging membership fee " + amount + " for " + customerHref);
             response = asyncGetService.postResource(config.getPaymentUri(), request,
                     new ParameterizedTypeReference<PaymentResponse>() {
                     }).get(timeout, TimeUnit.SECONDS);
         } catch (Exception e) {
-            LOG.warn("Membership payment failed: " + e);
-            throw new PaymentFailedException("The membership payment could not be completed. Please try again.");
+            // Sent, but no answer: the card may have been charged.
+            LOG.warn("Membership payment outcome unknown for " + customerHref + ": " + e);
+            throw new PaymentUncertainException("No answer from the payment service.");
         }
         if (response == null || !response.isAuthorised()) {
             throw new PaymentFailedException("Your card was declined"

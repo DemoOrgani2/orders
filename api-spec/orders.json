@@ -210,7 +210,7 @@
         },
         "/memberships/{customerId}": {
             "get": {
-                "description": "A customer's Premium status and savings. Renews an expired auto-renewing membership first (charging the fee).",
+                "description": "A customer's Premium status and savings. Read-only: renewals are charged only when an order is placed.",
                 "operationId": "/memberships/{customerId} GET",
                 "parameters": [
                     {
@@ -474,6 +474,50 @@
                     },
                     "404": {
                         "description": "The customer has no membership"
+                    }
+                }
+            }
+        },
+        "/memberships/{customerId}/payment": {
+            "post": {
+                "description": "Management: settle a membership payment whose outcome was unknown. paid=true records the fee; paid=false ends the period granted for it.",
+                "operationId": "/memberships/{customerId}/payment POST",
+                "parameters": [
+                    {
+                        "name": "customerId",
+                        "in": "path",
+                        "required": true,
+                        "type": "string",
+                        "x-example": "6b2cdfaaee11cb0001ddbba5",
+                        "description": "Customer id (letters, digits, _ and -)"
+                    },
+                    {
+                        "name": "X-Admin-Token",
+                        "in": "header",
+                        "required": true,
+                        "type": "string",
+                        "description": "Admin token (COUPONS_ADMIN_TOKEN)"
+                    },
+                    {
+                        "name": "paid",
+                        "in": "query",
+                        "required": true,
+                        "type": "boolean",
+                        "x-example": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Membership after settling",
+                        "schema": {
+                            "$ref": "#/definitions/Membership"
+                        }
+                    },
+                    "400": {
+                        "description": "No payment waiting for confirmation"
+                    },
+                    "403": {
+                        "description": "Missing or wrong X-Admin-Token"
                     }
                 }
             }
@@ -1070,6 +1114,15 @@
                 "memberOrders": {
                     "type": "integer",
                     "description": "Orders placed as a member"
+                },
+                "renewalDue": {
+                    "type": "boolean",
+                    "description": "The period has ended and will renew (be charged) with the customer's next order"
+                },
+                "paymentUncertainAt": {
+                    "type": "integer",
+                    "x-nullable": true,
+                    "description": "When a payment whose outcome is unknown was made (epoch ms); null if none. No charge is made until it is confirmed"
                 }
             },
             "required": [
@@ -1129,6 +1182,15 @@
                     "type": "number",
                     "x-nullable": true,
                     "description": "Membership fees charged so far"
+                },
+                "renewalDue": {
+                    "type": "boolean",
+                    "description": "The period has ended and will renew (be charged) with the customer's next order"
+                },
+                "paymentUncertainAt": {
+                    "type": "integer",
+                    "x-nullable": true,
+                    "description": "When a payment whose outcome is unknown was made (epoch ms); null if none. No charge is made until it is confirmed"
                 }
             },
             "required": [
@@ -1211,6 +1273,10 @@
                 },
                 "memberSavings": {
                     "type": "number"
+                },
+                "paymentsToConfirm": {
+                    "type": "integer",
+                    "description": "Memberships with a payment waiting for confirmation"
                 }
             },
             "required": [
@@ -1222,7 +1288,8 @@
                 "endedAfterFailedRenewal",
                 "memberOrders",
                 "feesCollected",
-                "memberSavings"
+                "memberSavings",
+                "paymentsToConfirm"
             ]
         }
     }

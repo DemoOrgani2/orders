@@ -106,7 +106,7 @@ public class MembershipService {
         return mongo.findById(customerId, Membership.class);
     }
 
-    /** Member prices right now, without renewing (for previews). */
+    /** Member prices right now, without renewing. */
     public boolean isMember(String customerId, Date now) {
         if (!validId(customerId)) {
             return false;
@@ -115,7 +115,25 @@ public class MembershipService {
         return membership != null && membership.isCurrent(now);
     }
 
-    /** Member prices right now, renewing an expired auto-renewing membership first (for placing orders). */
+    /**
+     * True if the membership has run out and will be renewed (charged) when the customer next places an order:
+     * renewal on, a card on file, and no earlier payment still to be confirmed.
+     */
+    public static boolean isRenewalDue(Membership m, Date now) {
+        return m != null && !m.isCurrent(now) && m.isAutoRenew() && m.getExpiresAt() != null
+                && m.getCardHref() != null && m.getPaymentUncertainAt() == null;
+    }
+
+    /** For price previews: a member now, or one whose renewal will be charged with the next order. */
+    public boolean isMemberForPreview(String customerId, Date now) {
+        if (!validId(customerId)) {
+            return false;
+        }
+        Membership m = mongo.findById(customerId, Membership.class);
+        return m != null && (m.isCurrent(now) || isRenewalDue(m, now));
+    }
+
+    /** Placing an order: renews a membership that is due (charging the fee) and says whether member prices apply. */
     public boolean isMemberRenewing(String customerId, Date now) {
         if (!validId(customerId)) {
             return false;
@@ -125,35 +143,55 @@ public class MembershipService {
     }
 
     /**
-     * Renews a membership that has run out and is set to renew: charges the fee again and extends it by
-     * {@code months} from now. If the payment fails, the membership ends and renewal is turned off.
-     * Only one request can renew a given period (the new expiry is claimed atomically before charging).
+     * Renews a membership that is due ({@link #isRenewalDue}): charges the fee and extends it by {@code months}
+     * from now. Only called when an order is placed, never by a page view. The membership stays expired while the
+     * payment is in progress, so no order gets member prices on a renewal that has not been paid. If the card is
+     * declined, renewal is turned off. If the outcome is unknown, the period is granted and flagged for an admin to
+     * confirm; nothing is charged again until then.
      *
      * @return the membership as it is now (null if the customer never joined)
      */
     public Membership refresh(String customerId, Date now) {
         Membership m = find(customerId);
-        if (m == null || !m.isAutoRenew() || m.getExpiresAt() == null || m.isCurrent(now) || m.getCardHref() == null) {
+        if (!isRenewalDue(m, now)) {
             return m;
         }
-        Date oldExpiry = m.getExpiresAt();
-        Query claim = new Query(Criteria.where("_id").is(customerId).and("expiresAt").is(oldExpiry).and("autoRenew").is(true));
-        Membership claimed = mongo.findAndModify(claim, new Update().set("expiresAt", addMonths(now, months)),
+        if (m.getRenewPendingSince() != null) {
+            if (now.getTime() - m.getRenewPendingSince().getTime() > PENDING_TIMEOUT_MS) {
+                // A renewal started and never finished (e.g. the service stopped while charging): it may have been paid.
+                markUncertain(customerId, m.getRenewPendingSince());
+                LOG.warn("Membership renewal for " + customerId + " never finished; flagged for confirmation.");
+            }
+            return find(customerId); // another request is renewing it right now
+        }
+        Query claim = new Query(Criteria.where("_id").is(customerId).and("expiresAt").is(m.getExpiresAt())
+                .and("autoRenew").is(true).and("renewPendingSince").is(null).and("paymentUncertainAt").is(null));
+        Membership claimed = mongo.findAndModify(claim, new Update().set("renewPendingSince", now),
                 new FindAndModifyOptions().returnNew(true), Membership.class);
         if (claimed == null) {
-            return find(customerId); // renewed (or cancelled) by another request
+            return find(customerId); // renewed, cancelled or being renewed by another request
         }
         try {
             charger.charge(m.getCustomerHref(), m.getAddressHref(), m.getCardHref(), fee);
         } catch (MembershipCharger.PaymentFailedException e) {
             LOG.info("Membership renewal declined for " + customerId + ": " + e.getMessage());
-            mongo.updateFirst(byId(customerId), new Update().set("expiresAt", oldExpiry).set("autoRenew", false)
-                    .set("renewalFailedAt", now), Membership.class);
+            mongo.updateFirst(byId(customerId), new Update().set("autoRenew", false).set("renewalFailedAt", now)
+                    .unset("renewPendingSince"), Membership.class);
+            return find(customerId);
+        } catch (MembershipCharger.PaymentUncertainException e) {
+            markUncertain(customerId, now);
             return find(customerId);
         }
-        mongo.updateFirst(byId(customerId), new Update().inc("totalPaid", fee.doubleValue()).set("lastPaidAt", now)
-                .unset("renewalFailedAt"), Membership.class);
+        mongo.updateFirst(byId(customerId), new Update().set("expiresAt", addMonths(now, months))
+                .inc("totalPaid", fee.doubleValue()).set("lastPaidAt", now)
+                .unset("renewalFailedAt").unset("renewPendingSince"), Membership.class);
         return find(customerId);
+    }
+
+    /** Grants the period a payment started at {@code startedAt} would have bought, and flags it for confirmation. */
+    private void markUncertain(String customerId, Date startedAt) {
+        mongo.updateFirst(byId(customerId), new Update().set("expiresAt", addMonths(startedAt, months))
+                .set("paymentUncertainAt", startedAt).unset("renewPendingSince").unset("pendingSince"), Membership.class);
     }
 
     /**
@@ -161,11 +199,11 @@ public class MembershipService {
      * turns renewal back on, with no charge; joining while an auto-renewing member does nothing.
      *
      * @throws MissingPaymentDetailsException     if a payment is needed and no address or card was given
-     * @throws PaymentInProgressException         if another join for this customer is being paid right now
+     * @throws PaymentInProgressException         if a payment for this customer is in progress or not yet confirmed
      * @throws MembershipCharger.PaymentFailedException if the card was declined
      */
     public Membership join(String customerId, String customerHref, String addressHref, String cardHref, Date now) {
-        Membership m = refresh(customerId, now);
+        Membership m = find(customerId);
         if (m != null && m.isCurrent(now)) {
             if (!m.isAutoRenew() && !m.isComplimentary()) {
                 Update resume = new Update().set("autoRenew", true).unset("cancelledAt");
@@ -176,14 +214,26 @@ public class MembershipService {
             }
             return find(customerId);
         }
+        if (m != null && m.getPaymentUncertainAt() != null) {
+            throw new PaymentInProgressException("We could not confirm your last membership payment, so we will not "
+                    + "charge you again until it has been checked. Please contact us.");
+        }
+        if (m != null && (m.getPendingSince() != null || m.getRenewPendingSince() != null)) {
+            Date started = m.getPendingSince() != null ? m.getPendingSince() : m.getRenewPendingSince();
+            if (now.getTime() - started.getTime() > PENDING_TIMEOUT_MS) {
+                markUncertain(customerId, started); // a payment started and never finished: it may have been paid
+                LOG.warn("Membership payment for " + customerId + " never finished; flagged for confirmation.");
+                return find(customerId);
+            }
+            throw new PaymentInProgressException("Your membership payment is already being processed.");
+        }
         if (customerHref == null || addressHref == null || cardHref == null) {
             throw new MissingPaymentDetailsException("Add a shipping address and a card before joining Premium.");
         }
 
         // Claim the payment so a double click or two tabs cannot charge twice.
-        Query claim = new Query(Criteria.where("_id").is(customerId).orOperator(
-                Criteria.where("pendingSince").is(null),
-                Criteria.where("pendingSince").lt(new Date(now.getTime() - PENDING_TIMEOUT_MS))));
+        Query claim = new Query(Criteria.where("_id").is(customerId).and("pendingSince").is(null)
+                .and("renewPendingSince").is(null).and("paymentUncertainAt").is(null));
         Membership claimed;
         try {
             claimed = mongo.findAndModify(claim, new Update().set("pendingSince", now),
@@ -198,24 +248,53 @@ public class MembershipService {
             mongo.updateFirst(byId(customerId), new Update().unset("pendingSince"), Membership.class);
             return find(customerId);
         }
+        Update joined = new Update()
+                .set("autoRenew", true).set("since", now).set("expiresAt", addMonths(now, months))
+                .set("complimentary", false).unset("cancelledAt").unset("renewalFailedAt")
+                .set("customerHref", customerHref).set("addressHref", addressHref).set("cardHref", cardHref)
+                .unset("pendingSince");
         try {
             charger.charge(customerHref, addressHref, cardHref, fee);
+        } catch (MembershipCharger.PaymentUncertainException e) {
+            // Maybe charged: grant the year, and charge nothing more until an admin confirms the payment.
+            LOG.warn("Membership join payment for " + customerId + " not confirmed; flagged for confirmation.");
+            mongo.updateFirst(byId(customerId), joined.set("paymentUncertainAt", now), Membership.class);
+            return find(customerId);
         } catch (RuntimeException e) {
             mongo.updateFirst(byId(customerId), new Update().unset("pendingSince"), Membership.class);
             throw e;
         }
-        mongo.updateFirst(byId(customerId), new Update()
-                .set("autoRenew", true).set("since", now).set("expiresAt", addMonths(now, months))
-                .set("complimentary", false).unset("cancelledAt").unset("renewalFailedAt")
-                .set("customerHref", customerHref).set("addressHref", addressHref).set("cardHref", cardHref)
-                .set("lastPaidAt", now).inc("totalPaid", fee.doubleValue()).unset("pendingSince"), Membership.class);
+        mongo.updateFirst(byId(customerId), joined.set("lastPaidAt", now).inc("totalPaid", fee.doubleValue()),
+                Membership.class);
         return find(customerId);
     }
 
-    /** Turns off renewal. Member prices continue until the end of the period already paid for. */
+    /**
+     * Admin: settles a payment whose outcome was unknown, after checking with the payment provider. Paid: the fee is
+     * recorded and renewal carries on. Not paid: the period granted for it ends now.
+     */
+    public Membership confirmPayment(String customerId, boolean paid, Date now) {
+        Membership m = find(customerId);
+        if (m == null || m.getPaymentUncertainAt() == null) {
+            throw new InvalidRequestException("This membership has no payment waiting for confirmation.");
+        }
+        Update update = new Update().unset("paymentUncertainAt");
+        if (paid) {
+            update.inc("totalPaid", fee.doubleValue()).set("lastPaidAt", m.getPaymentUncertainAt());
+        } else {
+            update.set("expiresAt", now).set("autoRenew", false);
+        }
+        mongo.updateFirst(byId(customerId), update, Membership.class);
+        return find(customerId);
+    }
+
+    /**
+     * Turns off renewal. Member prices continue until the end of the period already paid for; a membership whose
+     * renewal is due simply does not renew.
+     */
     public Membership cancel(String customerId, Date now) {
         Membership m = find(customerId);
-        if (m == null || !m.isCurrent(now) || !m.isAutoRenew()) {
+        if (m == null || !m.isAutoRenew()) {
             return m;
         }
         mongo.updateFirst(byId(customerId), new Update().set("autoRenew", false).set("cancelledAt", now), Membership.class);
@@ -245,7 +324,7 @@ public class MembershipService {
         if (m == null) {
             return null;
         }
-        Update update = new Update().set("autoRenew", false).unset("pendingSince");
+        Update update = new Update().set("autoRenew", false).unset("pendingSince").unset("renewPendingSince");
         if (m.isCurrent(now)) {
             update.set("expiresAt", now).set("cancelledAt", now);
         }
@@ -259,10 +338,13 @@ public class MembershipService {
 
     /** Admin: how many members there are, fees collected and what members saved. */
     public Map<String, Object> report(Date now) {
-        int current = 0, renewing = 0, cancelled = 0, complimentary = 0, ended = 0, renewalFailed = 0;
+        int current = 0, renewing = 0, cancelled = 0, complimentary = 0, ended = 0, renewalFailed = 0, uncertain = 0;
         BigDecimal fees = BigDecimal.ZERO.setScale(2);
         for (Membership m : list()) {
             fees = fees.add(CouponService.money(m.getTotalPaid()));
+            if (m.getPaymentUncertainAt() != null) {
+                uncertain++;
+            }
             if (m.getRenewalFailedAt() != null && !m.isCurrent(now)) {
                 renewalFailed++;
             }
@@ -295,6 +377,7 @@ public class MembershipService {
         report.put("complimentary", complimentary);
         report.put("ended", ended);
         report.put("endedAfterFailedRenewal", renewalFailed);
+        report.put("paymentsToConfirm", uncertain);
         report.put("feesCollected", fees);
         report.put("memberOrders", memberOrders);
         report.put("memberSavings", saved);

@@ -46,8 +46,17 @@ public class Membership {
 
     private String cardHref;
 
-    /** Set while a payment for this membership is in progress, so two requests cannot both charge. */
+    /** Set while a join payment is in progress, so two requests cannot both charge. */
     private Date pendingSince;
+
+    /** Set while a renewal payment is in progress. The membership stays expired (no member prices) until it succeeds. */
+    private Date renewPendingSince;
+
+    /**
+     * Set when a payment's outcome is unknown (timed out after it was sent). The period was granted so a customer
+     * who was charged is not left without it; no further charge is made until an admin confirms what happened.
+     */
+    private Date paymentUncertainAt;
 
     public Membership() {
     }
@@ -154,6 +163,22 @@ public class Membership {
 
     public void setPendingSince(Date pendingSince) {
         this.pendingSince = pendingSince;
+    }
+
+    public Date getRenewPendingSince() {
+        return renewPendingSince;
+    }
+
+    public void setRenewPendingSince(Date renewPendingSince) {
+        this.renewPendingSince = renewPendingSince;
+    }
+
+    public Date getPaymentUncertainAt() {
+        return paymentUncertainAt;
+    }
+
+    public void setPaymentUncertainAt(Date paymentUncertainAt) {
+        this.paymentUncertainAt = paymentUncertainAt;
     }
 
     /** True if the customer gets member prices at {@code now}. */

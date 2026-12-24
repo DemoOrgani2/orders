@@ -3,7 +3,8 @@
 //
 // Nothing is deleted. Writes are limited to: new test coupons (DREDD<timestamp><n>, one use each) and a complimentary
 // membership for the test customer in the spec's x-example (granted, then revoked). No card is charged.
-// POST /orders is skipped: it needs the user, cart and payment mocks of the upstream test setup.
+// Skipped: POST /orders (needs the user, cart and payment mocks of the upstream test setup) and
+// POST /memberships/{id}/payment (needs a payment of unknown outcome).
 //
 //   COUPONS_ADMIN_TOKEN=... INTERNAL_API_TOKEN=... dredd api-spec/orders.json http://<orders> \
 //       --hookfiles=api-spec/hooks-live.js
@@ -40,6 +41,11 @@ hooks.beforeAll((transactions, done) => {
 hooks.beforeEach((t, done) => {
     const r = route(t);
     if (r === 'POST /orders') {
+        t.skip = true;
+    }
+    // Settling a payment needs a membership whose payment outcome is unknown, which cannot be set up from outside
+    // (covered by the unit tests).
+    if (/\/payment$/.test(r)) {
         t.skip = true;
     }
     if (r === 'GET /orders') {
