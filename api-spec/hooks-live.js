@@ -1,7 +1,7 @@
 // Dredd hooks for checking the API against a RUNNING orders service with real data (unlike hooks.js, which
 // drops the database before every request and needs the users-orders-mock service).
 //
-// Nothing is deleted. Writes are limited to: one new coupon per run (DREDD<timestamp>) and a complimentary
+// Nothing is deleted. Writes are limited to: new test coupons (DREDD<timestamp><n>, one use each) and a complimentary
 // membership for the test customer in the spec's x-example (granted, then revoked). No card is charged.
 // POST /orders is skipped: it needs the user, cart and payment mocks of the upstream test setup.
 //
@@ -13,7 +13,8 @@ const { URL } = require('url');
 
 const ADMIN = process.env.COUPONS_ADMIN_TOKEN || '';
 const INTERNAL = process.env.INTERNAL_API_TOKEN || '';
-const couponCode = 'DREDD' + Date.now().toString(36).toUpperCase();
+const runId = 'DREDD' + Date.now().toString(36).toUpperCase();
+let couponCount = 0;
 let server = null;
 
 function adminPost(path, done) {
@@ -50,7 +51,7 @@ hooks.beforeEach((t, done) => {
     if (r === 'POST /coupons') {
         t.request.headers['Content-Type'] = 'application/json';
         t.request.body = JSON.stringify({
-            code: couponCode, type: 'PERCENTAGE', value: 10, minOrderValue: 20, expiresAt: null,
+            code: runId + (++couponCount), type: 'PERCENTAGE', value: 10, minOrderValue: 20, expiresAt: null,
             description: 'Created by the Dredd contract check', maxRedemptions: 1, perCustomerLimit: 1
         });
     }

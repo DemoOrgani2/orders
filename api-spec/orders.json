@@ -197,9 +197,6 @@
             "get": {
                 "description": "The Premium plan: fee, period and benefits. Open.",
                 "operationId": "/memberships/plan GET",
-                "produces": [
-                    "application/json"
-                ],
                 "parameters": [],
                 "responses": {
                     "200": {
@@ -215,9 +212,6 @@
             "get": {
                 "description": "A customer's Premium status and savings. Renews an expired auto-renewing membership first (charging the fee).",
                 "operationId": "/memberships/{customerId} GET",
-                "produces": [
-                    "application/json"
-                ],
                 "parameters": [
                     {
                         "name": "customerId",
@@ -256,9 +250,6 @@
             "put": {
                 "description": "Join Premium: charges the fee to the given card for 12 months, renewed automatically until cancelled. While still a member after cancelling, turns renewal back on without a charge.",
                 "operationId": "/memberships/{customerId} PUT",
-                "produces": [
-                    "application/json"
-                ],
                 "parameters": [
                     {
                         "name": "customerId",
@@ -314,9 +305,6 @@
             "delete": {
                 "description": "Cancel: stops renewal; member prices continue until expiresAt. Orders already placed keep their prices.",
                 "operationId": "/memberships/{customerId} DELETE",
-                "produces": [
-                    "application/json"
-                ],
                 "parameters": [
                     {
                         "name": "customerId",
@@ -357,9 +345,6 @@
             "get": {
                 "description": "Management: all memberships (no payment details).",
                 "operationId": "/memberships GET",
-                "produces": [
-                    "application/json"
-                ],
                 "parameters": [
                     {
                         "name": "X-Admin-Token",
@@ -389,9 +374,6 @@
             "get": {
                 "description": "Management: member counts, fees collected and member savings.",
                 "operationId": "/memberships/report GET",
-                "produces": [
-                    "application/json"
-                ],
                 "parameters": [
                     {
                         "name": "X-Admin-Token",
@@ -418,9 +400,6 @@
             "post": {
                 "description": "Management: give months of membership free of charge (added to a current membership).",
                 "operationId": "/memberships/{customerId}/grant POST",
-                "produces": [
-                    "application/json"
-                ],
                 "parameters": [
                     {
                         "name": "customerId",
@@ -466,9 +445,6 @@
             "post": {
                 "description": "Management: end a membership now, with no renewal (no refund).",
                 "operationId": "/memberships/{customerId}/revoke POST",
-                "produces": [
-                    "application/json"
-                ],
                 "parameters": [
                     {
                         "name": "customerId",
@@ -950,8 +926,9 @@
                     "description": "Item subtotal required; 0 for no minimum"
                 },
                 "expiresAt": {
-                    "description": "Last moment the coupon can be used, or null for never. Accepts an ISO-8601 string or epoch milliseconds; returned as epoch milliseconds.",
-                    "x-nullable": true
+                    "type": "integer",
+                    "x-nullable": true,
+                    "description": "Last moment the coupon can be used, or null for never. Accepts an ISO-8601 string or epoch milliseconds; returned as epoch milliseconds."
                 },
                 "active": {
                     "type": "boolean"
