@@ -107,7 +107,7 @@ public class RefundService {
         if (order.getPaymentReference() == null) {
             return null; // not refunded automatically (refundAfter is only set for orders with a reference)
         }
-        RefundClient.Outcome outcome = payment.refund(order.getPaymentReference(), order.getRefundDue(), order.getCurrency());
+        RefundClient.Outcome outcome = payment.refund(order.getPaymentReference(), CouponService.money(order.getRefundDue()), order.getCurrency());
         Query stillOwed = Query.query(Criteria.where("_id").is(order.getId()).andOperator(owedAutomatically()));
         Update update;
         switch (outcome.kind) {

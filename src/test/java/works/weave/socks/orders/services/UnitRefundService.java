@@ -10,13 +10,13 @@ import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.data.mongodb.core.query.Update;
 import works.weave.socks.orders.entities.CustomerOrder;
 
+import java.math.BigDecimal;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Date;
 
 import static org.junit.Assert.*;
 import static org.mockito.Matchers.any;
-import static org.mockito.Matchers.anyFloat;
 import static org.mockito.Matchers.anyString;
 import static org.mockito.Matchers.eq;
 import static org.mockito.Mockito.*;
@@ -59,7 +59,7 @@ public class UnitRefundService {
     public void refundNamesTheOrdersChargeAndIsRecorded() {
         CustomerOrder done = owed("o1");
         done.setRefundedAt(now);
-        when(payment.refund("pay-o1", 12.5F, "USD")).thenReturn(RefundClient.Outcome.refunded("rf-1"));
+        when(payment.refund("pay-o1", new BigDecimal("12.50"), "USD")).thenReturn(RefundClient.Outcome.refunded("rf-1"));
         when(mongo.findAndModify(any(Query.class), any(Update.class), any(FindAndModifyOptions.class),
                 eq(CustomerOrder.class))).thenReturn(done);
 
@@ -72,7 +72,7 @@ public class UnitRefundService {
 
     @Test
     public void recordingOnlyMatchesARefundStillOwed() {
-        when(payment.refund(anyString(), anyFloat(), anyString())).thenReturn(RefundClient.Outcome.refunded("rf-1"));
+        when(payment.refund(anyString(), any(BigDecimal.class), anyString())).thenReturn(RefundClient.Outcome.refunded("rf-1"));
         service.refundNow(owed("o1"), now);
         ArgumentCaptor<Query> q = ArgumentCaptor.forClass(Query.class);
         verify(mongo).findAndModify(q.capture(), any(Update.class), any(FindAndModifyOptions.class), eq(CustomerOrder.class));
@@ -82,7 +82,7 @@ public class UnitRefundService {
 
     @Test
     public void refusedRefundIsHandedToAnAdministrator() {
-        when(payment.refund(anyString(), anyFloat(), anyString())).thenReturn(RefundClient.Outcome.declined("Refund declined"));
+        when(payment.refund(anyString(), any(BigDecimal.class), anyString())).thenReturn(RefundClient.Outcome.declined("Refund declined"));
         service.refundNow(owed("o1"), now);
         assertEquals(now, set(lastUpdate()).get("refundFailedAt"));
         assertEquals("Refund declined", set(lastUpdate()).get("refundMessage"));
@@ -90,7 +90,7 @@ public class UnitRefundService {
 
     @Test
     public void unavailablePaymentServiceMeansTryAgainLater() {
-        when(payment.refund(anyString(), anyFloat(), anyString())).thenReturn(RefundClient.Outcome.retry("down"));
+        when(payment.refund(anyString(), any(BigDecimal.class), anyString())).thenReturn(RefundClient.Outcome.retry("down"));
         service.refundNow(owed("o1"), now);
         assertEquals(new Date(now.getTime() + service.retryMs), set(lastUpdate()).get("refundAfter"));
         assertNull(set(lastUpdate()).get("refundFailedAt"));
@@ -98,7 +98,7 @@ public class UnitRefundService {
 
     @Test
     public void refundNowNeverThrows() {
-        when(payment.refund(anyString(), anyFloat(), anyString())).thenThrow(new RuntimeException("boom"));
+        when(payment.refund(anyString(), any(BigDecimal.class), anyString())).thenThrow(new RuntimeException("boom"));
         CustomerOrder order = owed("o1");
         assertSame(order, service.refundNow(order, now));
     }
@@ -132,11 +132,11 @@ public class UnitRefundService {
     @Test
     public void jobStopsWhenThePaymentServiceIsDown() {
         when(mongo.find(any(Query.class), eq(CustomerOrder.class))).thenReturn(Arrays.asList(owed("a"), owed("b")));
-        when(payment.refund(anyString(), anyFloat(), anyString())).thenReturn(RefundClient.Outcome.retry("down"));
+        when(payment.refund(anyString(), any(BigDecimal.class), anyString())).thenReturn(RefundClient.Outcome.retry("down"));
         when(mongo.findAndModify(any(Query.class), any(Update.class), any(FindAndModifyOptions.class),
                 eq(CustomerOrder.class))).thenReturn(owed("a"));
         assertEquals(0, service.refundDue(now));
-        verify(payment, times(1)).refund(anyString(), anyFloat(), anyString());
+        verify(payment, times(1)).refund(anyString(), any(BigDecimal.class), anyString());
     }
 
     @Test
@@ -144,7 +144,7 @@ public class UnitRefundService {
         CustomerOrder done = owed("x");
         done.setRefundedAt(now);
         when(mongo.find(any(Query.class), eq(CustomerOrder.class))).thenReturn(Arrays.asList(owed("a"), owed("b")));
-        when(payment.refund(anyString(), anyFloat(), anyString())).thenReturn(RefundClient.Outcome.refunded("rf"));
+        when(payment.refund(anyString(), any(BigDecimal.class), anyString())).thenReturn(RefundClient.Outcome.refunded("rf"));
         when(mongo.findAndModify(any(Query.class), any(Update.class), any(FindAndModifyOptions.class),
                 eq(CustomerOrder.class))).thenReturn(done);
         assertEquals(2, service.refundDue(now));
@@ -155,8 +155,8 @@ public class UnitRefundService {
         CustomerOrder euros = owed("o1");
         euros.setCurrency("EUR");
         euros.setExchangeRate("0.92");
-        when(payment.refund(anyString(), anyFloat(), anyString())).thenReturn(RefundClient.Outcome.retry("down"));
+        when(payment.refund(anyString(), any(BigDecimal.class), anyString())).thenReturn(RefundClient.Outcome.retry("down"));
         service.refundNow(euros, now);
-        verify(payment).refund("pay-o1", 12.5F, "EUR");
+        verify(payment).refund("pay-o1", new BigDecimal("12.50"), "EUR");
     }
 }

@@ -51,6 +51,9 @@ public class ShipmentDispatcher {
     private final MongoOperations mongo;
     private final ShippingService shipping;
 
+    @Autowired(required = false)
+    private LoyaltyService loyalty;
+
     @Value("${orders.ship-retry-ms:60000}")
     long retryMs = 60_000L;
 
@@ -103,6 +106,9 @@ public class ShipmentDispatcher {
             CustomerOrder shipped = mongo.findAndModify(thisOrder,
                     new Update().set("shipment", shipment).unset("shipmentUnconfirmed"),
                     FindAndModifyOptions.options().returnNew(true), CustomerOrder.class);
+            if (shipped != null && CustomerOrder.STATUS_PLACED.equals(shipped.getStatus()) && loyalty != null) {
+                loyalty.awardFor(shipped, now); // on its way, no longer cancellable by the customer: points earned
+            }
             if (shipped != null && !CustomerOrder.STATUS_PLACED.equals(shipped.getStatus())) {
                 // Only a forced administrator cancellation can get here.
                 LOG.error("Order " + order.getId() + " was shipped as " + shipment.getId() + " but is " + shipped.getStatus()

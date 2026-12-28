@@ -51,7 +51,7 @@ public class PaymentServiceCharger implements MembershipCharger {
                     address.get(timeout, TimeUnit.SECONDS).getContent(),
                     card.get(timeout, TimeUnit.SECONDS).getContent(),
                     customer.get(timeout, TimeUnit.SECONDS).getContent(),
-                    amount.floatValue());
+                    amount);
             request.setCurrency("USD"); // membership fees are priced and charged in USD
         } catch (Exception e) {
             // Nothing was sent to the payment service, so nothing was charged.
@@ -61,7 +61,7 @@ public class PaymentServiceCharger implements MembershipCharger {
         PaymentResponse response;
         try {
             LOG.info("Charging membership fee " + amount + " for " + customerHref);
-            response = asyncGetService.postResource(config.getPaymentUri(), request,
+            response = asyncGetService.postPayment(config.getPaymentUri(), request,
                     new ParameterizedTypeReference<PaymentResponse>() {
                     }).get(timeout, TimeUnit.SECONDS);
         } catch (Exception e) {

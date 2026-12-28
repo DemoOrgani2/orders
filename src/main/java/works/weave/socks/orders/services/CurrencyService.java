@@ -87,16 +87,28 @@ public class CurrencyService {
         }
     }
 
+    /** Largest change of an offered currency's rate accepted at once without force (a typo guard). */
+    static final BigDecimal MAX_CHANGE = new BigDecimal("0.25");
+
     /**
      * Administrator: sets the rates (code to rate; a currency left out is no longer offered). Orders already placed
      * keep the rate they recorded; baskets shown at the old rates are refused at checkout with the new total.
+     * A rate that moves more than 25% from the one in force is refused unless {@code force}: a mistyped rate would
+     * otherwise sell at a fraction of the price. Every change is recorded in currencyRateChanges (before, after).
      */
-    public Map<String, Object> update(Map<String, String> rates, java.util.Date now) {
-        StringBuilder spec = new StringBuilder();
+    public Map<String, Object> update(Map<String, String> rates, boolean force, java.util.Date now) {
+        Map<String, String> normalised = new LinkedHashMap<>();
         for (Map.Entry<String, String> e : rates.entrySet()) {
-            if (e.getKey() == null || BASE.equalsIgnoreCase(e.getKey().trim())) {
+            String code = e.getKey() == null ? "" : e.getKey().trim().toUpperCase(Locale.ROOT);
+            if (BASE.equals(code)) {
                 continue; // USD is always 1
             }
+            if (normalised.put(code, e.getValue()) != null) {
+                throw new UnsupportedCurrencyException(code + " is given more than once.");
+            }
+        }
+        StringBuilder spec = new StringBuilder();
+        for (Map.Entry<String, String> e : normalised.entrySet()) {
             if (spec.length() > 0) {
                 spec.append(',');
             }
@@ -108,12 +120,53 @@ public class CurrencyService {
         } catch (IllegalArgumentException e) {
             throw new UnsupportedCurrencyException(e.getMessage().replace("currency.rates: ", ""));
         }
+        Map<String, BigDecimal> before = current.get();
+        if (!force) {
+            List<String> big = new ArrayList<>();
+            for (Map.Entry<String, BigDecimal> e : parsed.entrySet()) {
+                BigDecimal old = before.get(e.getKey());
+                if (old != null && !BASE.equals(e.getKey())
+                        && e.getValue().subtract(old).abs().divide(old, 6, RoundingMode.HALF_UP).compareTo(MAX_CHANGE) > 0) {
+                    big.add(e.getKey() + " " + old.toPlainString() + " -> " + e.getValue().toPlainString());
+                }
+            }
+            if (!big.isEmpty()) {
+                throw new UnsupportedCurrencyException("These rates change by more than 25%: " + String.join(", ", big)
+                        + ". Check them, and add force=true if they are right.");
+            }
+        }
         if (mongo != null) {
             mongo.save(new works.weave.socks.orders.entities.CurrencyRates(spec(parsed), now));
+            com.mongodb.BasicDBObject change = new com.mongodb.BasicDBObject("at", now)
+                    .append("before", spec(before)).append("after", spec(parsed)).append("forced", force);
+            mongo.insert(change, "currencyRateChanges");
         }
         current.set(parsed);
-        LOG.info("Currency rates set to " + spec(parsed));
+        LOG.info("Currency rates changed from " + spec(before) + " to " + spec(parsed) + (force ? " (forced)" : ""));
         return describe();
+    }
+
+    /** The last changes of the rates, newest first (administrators). */
+    public List<Map<String, Object>> history(int limit) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        if (mongo == null) {
+            return out;
+        }
+        org.springframework.data.mongodb.core.query.Query q = new org.springframework.data.mongodb.core.query.Query()
+                .with(new org.springframework.data.domain.Sort(org.springframework.data.domain.Sort.Direction.DESC, "at"))
+                .limit(limit);
+        for (com.mongodb.DBObject d : mongo.find(q, com.mongodb.DBObject.class, "currencyRateChanges")) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            // The same ISO form as every other date orders sends (CustomerOrder.ISO).
+            java.text.SimpleDateFormat iso = new java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSZ");
+            iso.setTimeZone(java.util.TimeZone.getTimeZone("UTC"));
+            m.put("at", d.get("at") instanceof java.util.Date ? iso.format((java.util.Date) d.get("at")) : null);
+            m.put("before", d.get("before"));
+            m.put("after", d.get("after"));
+            m.put("forced", d.get("forced"));
+            out.add(m);
+        }
+        return out;
     }
 
     /** "EUR=0.92,GBP=0.79" (USD left out). */

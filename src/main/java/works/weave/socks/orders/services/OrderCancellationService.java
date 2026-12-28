@@ -40,14 +40,16 @@ public class OrderCancellationService {
     private final InventoryService inventory;
     private final CouponService coupons;
     private final RefundService refunds;
+    private final LoyaltyService loyalty;
 
     @Autowired
     public OrderCancellationService(MongoOperations mongo, InventoryService inventory, CouponService coupons,
-                                    RefundService refunds) {
+                                    RefundService refunds, LoyaltyService loyalty) {
         this.mongo = mongo;
         this.inventory = inventory;
         this.coupons = coupons;
         this.refunds = refunds;
+        this.loyalty = loyalty;
     }
 
     private static Criteria order(String orderId, String customerId) {
@@ -221,6 +223,8 @@ public class OrderCancellationService {
         if (order.getCouponCode() != null) {
             coupons.release(order.getCouponCode(), order.getCustomerId());
         }
+        // Points it spent come back; points it earned (if it had shipped) are taken back. Each once.
+        loyalty.undo(order, new Date());
     }
 
     private RuntimeException notChangeable(String orderId, String customerId, Date now) {

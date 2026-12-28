@@ -19,6 +19,7 @@ import works.weave.socks.orders.entities.*;
 import works.weave.socks.orders.repositories.CustomerOrderRepository;
 import works.weave.socks.orders.resources.NewOrderResource;
 import works.weave.socks.orders.services.AsyncGetService;
+import works.weave.socks.orders.config.ApiTokens;
 import works.weave.socks.orders.services.CouponService;
 import works.weave.socks.orders.services.CurrencyService;
 import works.weave.socks.orders.services.InventoryService;
@@ -68,6 +69,18 @@ public class OrdersController {
     @Autowired
     private CurrencyService currencyService;
 
+    @Autowired
+    private works.weave.socks.orders.config.ApiTokens tokens;
+
+    @Autowired
+    private works.weave.socks.orders.config.OrderLinks links;
+
+    @Autowired
+    private works.weave.socks.orders.services.LoyaltyService loyalty;
+
+    @Autowired
+    private works.weave.socks.orders.config.LoyaltyConfig loyaltyRules;
+
     @Value(value = "${http.timeout:5}")
     private long timeout;
 
@@ -81,11 +94,25 @@ public class OrdersController {
     @RequestMapping(path = "/orders", consumes = MediaType.APPLICATION_JSON_VALUE, method = RequestMethod.POST)
     public
     @ResponseBody
-    CustomerOrder newOrder(@RequestBody NewOrderResource item) {
+    CustomerOrder newOrder(@RequestBody NewOrderResource item,
+                           @RequestHeader(value = ApiTokens.INTERNAL_HEADER, required = false) String internalToken) {
+        // Only the shop places orders, for its logged-in customer: anything else on the network could otherwise
+        // charge a customer's saved card, or have orders fetch any address it names.
+        tokens.requireInternal(internalToken);
         try {
 
             if (item.address == null || item.customer == null || item.card == null || item.items == null) {
                 throw new InvalidOrderException("Invalid order request. Order requires customer, address, card and items.");
+            }
+            if (item.expectedTotal == null) {
+                throw new InvalidOrderException("Invalid order request. The total shown to the customer is required.");
+            }
+            // The links must name the configured user and carts services, and the customer's own cart: orders
+            // fetches them, prices from the cart and charges the card.
+            links.check(item);
+            int points = item.points == null ? 0 : item.points;
+            if (points < 0 || points > 10_000_000) {
+                throw new InvalidOrderException("Invalid order request.");
             }
 
 
@@ -126,35 +153,37 @@ public class OrdersController {
             List<Item> pricedItems = new java.util.ArrayList<>();
             for (Item i : items) {
                 pricedItems.add(new Item(i.getId(), i.getItemId(), i.getQuantity(),
-                        fromBase.apply(CouponService.money(i.getUnitPrice())).floatValue()));
+                        fromBase.apply(CouponService.money(i.getUnitPrice())).doubleValue()));
             }
             BigDecimal subtotal = calculateSubtotal(pricedItems);
             String customerId = parseId(customerFuture.get(timeout, TimeUnit.SECONDS).getId().getHref());
-            // Turn away a coupon that cannot be used before taking any stock (checked again, with the member price,
-            // below). Orders that fail before payment would otherwise hold stock for nothing.
-            if (item.coupon != null && !item.coupon.trim().isEmpty()) {
-                couponService.apply(item.coupon, subtotal, subtotal, customerId, Calendar.getInstance().getTime(), fromBase);
+            if (!customerId.equals(links.customerIdOf(item.customer))) {
+                throw new InvalidOrderException("Invalid order request.");
             }
+            // Premium members: 10% off the items, then free shipping. Decided here, never by the client.
+            // A membership that is due renews with this order (charging the fee), and the basket showed member prices
+            // for it. So first price the order as shown (checking the coupon too), and refuse it if the shopper saw
+            // another total, before any stock is taken or anything charged (the renewal included). Then renew; if the
+            // renewal does not go through, do not place the order at other prices.
+            Date now = Calendar.getInstance().getTime();
+            Membership membershipBefore = membershipService.find(customerId);
+            boolean renewalWasDue = MembershipService.isRenewalDue(membershipBefore, now);
+            boolean shownAsMember = renewalWasDue || (membershipBefore != null && membershipBefore.isCurrent(now));
+            BigDecimal standardShipping = fromBase.apply(MembershipService.STANDARD_SHIPPING);
+            Pricing quoted = price(item.coupon, subtotal, shownAsMember, standardShipping, customerId, fromBase, points, rate);
+            checkShownTotal(item.expectedTotal, quoted.total, currency);
+            if (points > 0 && loyalty.balance(customerId) < points) {
+                throw new InvalidOrderException("You do not have " + points + " loyalty points any more. Your order was "
+                        + "not placed: please check your basket.");
+            }
+
             // Take the stock (all items or none) before charging, so nothing is charged for an order that cannot be
             // filled. Given back below if the order is not placed.
             String stockReservation = inventoryService.reserve(items);
             boolean placed = false;
             boolean charged = false;
+            String[] spentWith = new String[1]; // payment reference the points were spent with, if any
             try {
-
-                // Premium members: 10% off the items, then free shipping. Decided here, never by the client.
-                // A membership that is due renews with this order (charging the fee), and the basket showed member prices
-                // for it. So first price the order as shown, and refuse it if the shopper saw another total, before
-                // anything is charged (the renewal included). Then renew; if the renewal does not go through, do not
-                // place the order at other prices.
-                Date now = Calendar.getInstance().getTime();
-                Membership membershipBefore = membershipService.find(customerId);
-                boolean renewalWasDue = MembershipService.isRenewalDue(membershipBefore, now);
-                boolean shownAsMember = renewalWasDue || (membershipBefore != null && membershipBefore.isCurrent(now));
-                BigDecimal standardShipping = fromBase.apply(MembershipService.STANDARD_SHIPPING);
-                Pricing quoted = price(item.coupon, subtotal, shownAsMember, standardShipping, customerId, fromBase);
-                checkShownTotal(item.expectedTotal, quoted.total, currency);
-
                 boolean member = membershipService.isMemberRenewing(customerId, now);
                 if (renewalWasDue && !member) {
                     throw new InvalidOrderException("Your Premium renewal could not be completed, so member prices no "
@@ -162,7 +191,7 @@ public class OrdersController {
                 }
                 // Membership changed in between (e.g. ended a moment ago): re-price, and check the shown total again.
                 Pricing pricing = member == shownAsMember ? quoted
-                        : price(item.coupon, subtotal, member, standardShipping, customerId, fromBase);
+                        : price(item.coupon, subtotal, member, standardShipping, customerId, fromBase, points, rate);
                 BigDecimal memberDiscount = pricing.memberDiscount;
                 BigDecimal shipping = pricing.shipping;
                 AppliedDiscount appliedDiscount = pricing.coupon;
@@ -172,11 +201,25 @@ public class OrdersController {
                     couponService.reserve(appliedDiscount.getCode(), customerId);
                     LOG.info("Applying coupon " + appliedDiscount.getCode() + ": -" + discount);
                 }
+                // Names this charge at the payment service (which refunds only charges it recorded, at most once),
+                // and the loyalty points spent on it.
+                String paymentReference = java.util.UUID.randomUUID().toString();
                 boolean completed = false;
+                boolean pointsSpent = false;
                 try {
                     BigDecimal total = pricing.total;
                     checkShownTotal(item.expectedTotal, total, currency);
-                    float amount = total.floatValue();
+                    BigDecimal amount = total; // exact, to payment and to the order record
+                    // Spend the points before charging (atomically: never more than the customer has); given back
+                    // below if the order fails before payment.
+                    if (points > 0) {
+                        if (!loyalty.redeem(customerId, paymentReference, points, now)) {
+                            throw new InvalidOrderException("You do not have " + points + " loyalty points any more. "
+                                    + "Your order was not placed and you have not been charged: please check your basket.");
+                        }
+                        pointsSpent = true;
+                        spentWith[0] = paymentReference;
+                    }
 
                     // Call payment service to make sure they've paid
                     PaymentRequest paymentRequest = new PaymentRequest(
@@ -184,12 +227,10 @@ public class OrdersController {
                             cardFuture.get(timeout, TimeUnit.SECONDS).getContent(),
                             customerFuture.get(timeout, TimeUnit.SECONDS).getContent(),
                             amount);
-                    // Names this charge at the payment service, which refunds only charges it recorded, at most once.
-                    String paymentReference = java.util.UUID.randomUUID().toString();
                     paymentRequest.setReference(paymentReference);
                     paymentRequest.setCurrency(currency);
                     LOG.info("Sending payment request: " + paymentRequest);
-                    Future<PaymentResponse> paymentFuture = asyncGetService.postResource(
+                    Future<PaymentResponse> paymentFuture = asyncGetService.postPayment(
                             config.getPaymentUri(),
                             paymentRequest,
                             new ParameterizedTypeReference<PaymentResponse>() {
@@ -234,24 +275,29 @@ public class OrdersController {
                             pricedItems,
                             shipment,
                             Calendar.getInstance().getTime(),
-                            amount);
-                    order.setSubtotal(subtotal.floatValue());
-                    order.setShipping(shipping.floatValue());
-                    order.setDiscount(discount.floatValue());
+                            amount.doubleValue());
+                    order.setSubtotal(subtotal.doubleValue());
+                    order.setShipping(shipping.doubleValue());
+                    order.setDiscount(discount.doubleValue());
                     order.setMember(member);
-                    order.setMemberDiscount(memberDiscount.floatValue());
-                    order.setShippingWaived(member ? standardShipping.floatValue() : 0f);
+                    order.setMemberDiscount(memberDiscount.doubleValue());
+                    order.setShippingWaived(member ? standardShipping.doubleValue() : 0d);
                     order.setCurrency(currency);
                     order.setExchangeRate(rate.toPlainString());
                     order.setStatus(paymentUnknown ? CustomerOrder.STATUS_PAYMENT_UNCONFIRMED : CustomerOrder.STATUS_PLACED);
                     order.setStockReservation(stockReservation);
                     order.setPaymentReference(paymentReference);
+                    order.setLoyaltyEligible(true);
+                    order.setLoyaltyPointsPerUsd(loyaltyRules.getPointsPerUsd());
+                    order.setLoyaltyPointCents(loyaltyRules.getPointCents());
+                    order.setPointsRedeemed(points);
+                    order.setPointsDiscount(pricing.pointsDiscount.doubleValue());
                     order.setCancellableUntil(new Date(order.getDate().getTime() + cancelWindowMinutes * 60_000L));
                     order.setShipAfter(order.getCancellableUntil());
                     if (appliedDiscount != null) {
                         order.setCouponCode(appliedDiscount.getCode());
                         order.setCouponType(appliedDiscount.getType().name());
-                        order.setCouponValue(appliedDiscount.getValue().floatValue());
+                        order.setCouponValue(appliedDiscount.getValue().doubleValue());
                     }
                     LOG.debug("Received data: " + order.toString());
 
@@ -269,6 +315,9 @@ public class OrdersController {
                     if (!completed && appliedDiscount != null && !charged) {
                         couponService.release(appliedDiscount.getCode(), customerId);
                     }
+                    if (!completed && pointsSpent && !charged) {
+                        loyalty.returnRedeemed(customerId, paymentReference, points, new Date());
+                    }
                 }
             } finally {
                 if (!placed && !charged) {
@@ -277,7 +326,11 @@ public class OrdersController {
                     // Charged, but the order could not be saved: keep the stock for the goods that were paid for.
                     LOG.error("ORDER NOT SAVED AFTER PAYMENT: customer " + item.customer + ", stock reservation "
                             + stockReservation + " kept. Record or refund the payment, then release the reservation "
-                            + "on catalogue (POST /stock/reservations/" + stockReservation + "/release) if refunded.");
+                            + "on catalogue (POST /stock/reservations/" + stockReservation + "/release) if refunded."
+                            + (spentWith[0] == null ? "" : " The customer also spent " + points + " loyalty points ("
+                            + "ledger entry redeem:" + spentWith[0] + "): if refunded, give them back with POST /loyalty/"
+                            + customerId + "/adjust {\"points\": " + points + ", \"key\": \"return:" + spentWith[0]
+                            + "\", \"reason\": \"order not saved\"}."));
                 }
             }
         } catch (TimeoutException e) {
@@ -336,25 +389,32 @@ public class OrdersController {
         return subtotal.setScale(2, RoundingMode.HALF_UP);
     }
 
-    /** An order's price: member discount, then the coupon (checked, not used up) on what is left, then shipping. */
+    /**
+     * An order's price: member discount, then the coupon (checked, not used up) on what is left, then loyalty points
+     * on what is left of the items, then shipping.
+     */
     static final class Pricing {
         final BigDecimal memberDiscount;
         final BigDecimal shipping;
         final AppliedDiscount coupon;
         final BigDecimal discount;
+        final BigDecimal pointsDiscount;
         final BigDecimal total;
 
-        Pricing(BigDecimal memberDiscount, BigDecimal shipping, AppliedDiscount coupon, BigDecimal discount, BigDecimal total) {
+        Pricing(BigDecimal memberDiscount, BigDecimal shipping, AppliedDiscount coupon, BigDecimal discount,
+                BigDecimal pointsDiscount, BigDecimal total) {
             this.memberDiscount = memberDiscount;
             this.shipping = shipping;
             this.coupon = coupon;
             this.discount = discount;
+            this.pointsDiscount = pointsDiscount;
             this.total = total;
         }
     }
 
     private Pricing price(String coupon, BigDecimal subtotal, boolean member, BigDecimal standardShipping,
-                          String customerId, java.util.function.UnaryOperator<BigDecimal> fromBase) {
+                          String customerId, java.util.function.UnaryOperator<BigDecimal> fromBase, int points,
+                          BigDecimal rate) {
         BigDecimal memberDiscount = member ? MembershipService.memberDiscount(subtotal) : BigDecimal.ZERO.setScale(2);
         BigDecimal shipping = member ? BigDecimal.ZERO.setScale(2) : standardShipping;
         BigDecimal afterMemberDiscount = subtotal.subtract(memberDiscount);
@@ -367,8 +427,14 @@ public class OrdersController {
                     Calendar.getInstance().getTime(), fromBase);
             discount = applied.getDiscount();
         }
-        BigDecimal total = afterMemberDiscount.subtract(discount).add(shipping).setScale(2, RoundingMode.HALF_UP);
-        return new Pricing(memberDiscount, shipping, applied, discount, total);
+        // Points pay for items only (not shipping), and never more than is left of them.
+        BigDecimal itemsLeft = afterMemberDiscount.subtract(discount);
+        BigDecimal pointsDiscount = works.weave.socks.orders.values.LoyaltyRules.valueOf(points, rate, loyaltyRules.getPointCents());
+        if (pointsDiscount.compareTo(itemsLeft) > 0) {
+            throw new InvalidOrderException("That is more loyalty points than this order's items cost. Please check your basket.");
+        }
+        BigDecimal total = itemsLeft.subtract(pointsDiscount).add(shipping).setScale(2, RoundingMode.HALF_UP);
+        return new Pricing(memberDiscount, shipping, applied, discount, pointsDiscount, total);
     }
 
     /** Refuses the order if the shopper was shown another total (prices, rates, membership or coupon changed). */

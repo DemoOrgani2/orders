@@ -45,6 +45,11 @@ public class CouponService {
         return new BigDecimal(Float.toString(amount)).setScale(2, RoundingMode.HALF_UP);
     }
 
+    /** An order amount (stored as a double, exact to the cent) as cents. */
+    public static BigDecimal money(double amount) {
+        return BigDecimal.valueOf(amount).setScale(2, RoundingMode.HALF_UP);
+    }
+
     /**
      * One message for every code that cannot be used (unknown, inactive, expired, fully redeemed, below its
      * minimum order), so the answers do not reveal which codes exist. Only "already used" differs, and only a

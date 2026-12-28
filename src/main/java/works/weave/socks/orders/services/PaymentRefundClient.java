@@ -52,7 +52,7 @@ public class PaymentRefundClient implements RefundClient {
     }
 
     @Override
-    public Outcome refund(String reference, float amount, String currency) {
+    public Outcome refund(String reference, java.math.BigDecimal amount, String currency) {
         if (refundToken == null || refundToken.isEmpty()) {
             return Outcome.retry("refunds are not configured (PAYMENT_REFUND_TOKEN is not set)");
         }

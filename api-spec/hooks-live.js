@@ -76,13 +76,22 @@ hooks.beforeEach((t, done) => {
     if (r === 'PUT /currencies' || /^PUT \/preferences\//.test(r)) {
         t.skip = true;
     }
+    if (r === 'GET /loyalty/report') {
+        t.request.headers['X-Admin-Token'] = ADMIN;
+    } else if (/^GET \/loyalty\//.test(r)) {
+        t.request.headers['X-Internal-Token'] = INTERNAL;
+    }
+    if (/^POST \/loyalty\/[^/]+\/adjust$/.test(r)) {
+        t.skip = true; // changes a real customer's points: covered by the unit tests and loyalty-browser-check.js
+    }
     if (/^GET \/preferences\//.test(r)) {
         t.request.headers['X-Internal-Token'] = INTERNAL;
     }
     if (/^POST \/orders\/[^/]+\/(cancel|payment|refunded|refund|shipment)$/.test(r) || /^(PUT|POST) \/stock\//.test(r)) {
         t.skip = true;
     }
-    if (r === 'GET /refunds' || r === 'GET /unconfirmed-payments' || r === 'GET /unconfirmed-shipments' || r === 'GET /stock') {
+    if (r === 'GET /refunds' || r === 'GET /unconfirmed-payments' || r === 'GET /unconfirmed-shipments' || r === 'GET /stock'
+        || r === 'GET /currencies/history') {
         t.request.headers['X-Admin-Token'] = ADMIN;
     }
     if (r === 'GET /memberships' || r === 'GET /memberships/report' || /\/(grant|revoke)$/.test(r)) {

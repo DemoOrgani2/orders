@@ -24,6 +24,7 @@ public class UnitOrderCancellationService {
     private InventoryService inventory;
     private CouponService coupons;
     private RefundService refunds;
+    private LoyaltyService loyalty;
     private OrderCancellationService service;
 
     @Before
@@ -34,7 +35,8 @@ public class UnitOrderCancellationService {
         refunds = mock(RefundService.class);
         when(refunds.refundNow(any(CustomerOrder.class), any(Date.class)))
                 .thenAnswer(i -> i.getArguments()[0]);
-        service = new OrderCancellationService(mongo, inventory, coupons, refunds);
+        loyalty = mock(LoyaltyService.class);
+        service = new OrderCancellationService(mongo, inventory, coupons, refunds, loyalty);
     }
 
     private CustomerOrder order(String status, String reservation, String coupon) {
@@ -75,7 +77,7 @@ public class UnitOrderCancellationService {
         org.mockito.ArgumentCaptor<Update> u = org.mockito.ArgumentCaptor.forClass(Update.class);
         verify(mongo).findAndModify(any(Query.class), u.capture(), any(FindAndModifyOptions.class), eq(CustomerOrder.class));
         com.mongodb.DBObject set = (com.mongodb.DBObject) u.getValue().getUpdateObject().get("$set");
-        assertEquals(25.5F, set.get("refundDue"));
+        assertEquals(25.5D, set.get("refundDue"));
         assertEquals(now, set.get("refundAfter"));
         verify(refunds).refundNow(after, now);
     }
@@ -319,5 +321,13 @@ public class UnitOrderCancellationService {
         } catch (OrderCancellationService.OrderNotFoundException expected) {
         }
         verifyZeroInteractions(inventory, coupons);
+    }
+
+    @Test
+    public void cancellingUndoesTheOrdersPoints() {
+        CustomerOrder after = order("CANCELLED", "ref", null);
+        stubPlaced(order("PLACED", "ref", null), after);
+        service.cancel(ID, "cust", now);
+        verify(loyalty).undo(eq(after), any(Date.class));
     }
 }

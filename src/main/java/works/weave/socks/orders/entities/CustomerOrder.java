@@ -51,31 +51,31 @@ public class CustomerOrder {
     private String exchangeRate;
 
     /** Amount charged: subtotal - discount + shipping. */
-    private float total;
+    private double total;
 
     /** Sum of item prices at the time of the order. */
-    private float subtotal;
+    private double subtotal;
 
-    private float shipping;
+    private double shipping;
 
     /** Amount taken off the subtotal by the coupon; 0 when no coupon was used. */
-    private float discount;
+    private double discount;
 
     /** Snapshot of the coupon used, so history stays correct if the coupon later changes. Null if none. */
     private String couponCode;
 
     private String couponType;
 
-    private float couponValue;
+    private double couponValue;
 
     /** True if the customer was a premium member when the order was placed. */
     private boolean member;
 
     /** Premium member discount taken off the items (before any coupon); 0 for non-members. */
-    private float memberDiscount;
+    private double memberDiscount;
 
     /** Standard shipping that was not charged because of membership; 0 for non-members. */
-    private float shippingWaived;
+    private double shippingWaived;
 
     public static final String STATUS_PLACED = "PLACED";
     public static final String STATUS_CANCELLED = "CANCELLED";
@@ -93,7 +93,7 @@ public class CustomerOrder {
     private Date cancellableUntil;
 
     /** Amount the customer is owed for a cancelled order. Paid back through the payment service (see RefundService). */
-    private float refundDue;
+    private double refundDue;
 
     /** When refundDue was paid back to the customer (by the payment service, or recorded by an administrator). */
     @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = ISO, timezone = "UTC")
@@ -122,6 +122,23 @@ public class CustomerOrder {
     /** The shipment request was sent but not answered: an administrator must check with shipping and settle it. */
     private boolean shipmentUnconfirmed;
 
+    /** True for orders placed with the loyalty programme: they earn points when sent for shipping. */
+    private boolean loyaltyEligible;
+
+    /** The loyalty rules the order was placed under (0: from before they were recorded, meaning 1). */
+    private int loyaltyPointsPerUsd;
+    private int loyaltyPointCents;
+
+    /** Loyalty points spent on this order, and what they took off (in the order's currency). */
+    private int pointsRedeemed;
+    private double pointsDiscount;
+
+    /** Points this order earned, once credited (when it was sent for shipping); 0 until then. */
+    private int pointsEarned;
+
+    @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = ISO, timezone = "UTC")
+    private Date pointsEarnedAt;
+
     /** The payment service's reference for this order's charge; null for orders charged before references existed. */
     private String paymentReference;
 
@@ -148,7 +165,7 @@ public class CustomerOrder {
     }
 
     public CustomerOrder(String id, String customerId, Customer customer, Address address, Card card,
-                         Collection<Item> items, Shipment shipment, Date date, float total) {
+                         Collection<Item> items, Shipment shipment, Date date, double total) {
         this.id = id;
         this.customerId = customerId;
         this.customer = customer;
@@ -251,35 +268,35 @@ public class CustomerOrder {
         this.shipment = shipment;
     }
 
-    public float getTotal() {
+    public double getTotal() {
         return total;
     }
 
-    public void setTotal(float total) {
+    public void setTotal(double total) {
         this.total = total;
     }
 
-    public float getSubtotal() {
+    public double getSubtotal() {
         return subtotal;
     }
 
-    public void setSubtotal(float subtotal) {
+    public void setSubtotal(double subtotal) {
         this.subtotal = subtotal;
     }
 
-    public float getShipping() {
+    public double getShipping() {
         return shipping;
     }
 
-    public void setShipping(float shipping) {
+    public void setShipping(double shipping) {
         this.shipping = shipping;
     }
 
-    public float getDiscount() {
+    public double getDiscount() {
         return discount;
     }
 
-    public void setDiscount(float discount) {
+    public void setDiscount(double discount) {
         this.discount = discount;
     }
 
@@ -299,11 +316,11 @@ public class CustomerOrder {
         this.couponType = couponType;
     }
 
-    public float getCouponValue() {
+    public double getCouponValue() {
         return couponValue;
     }
 
-    public void setCouponValue(float couponValue) {
+    public void setCouponValue(double couponValue) {
         this.couponValue = couponValue;
     }
 
@@ -315,19 +332,19 @@ public class CustomerOrder {
         this.member = member;
     }
 
-    public float getMemberDiscount() {
+    public double getMemberDiscount() {
         return memberDiscount;
     }
 
-    public void setMemberDiscount(float memberDiscount) {
+    public void setMemberDiscount(double memberDiscount) {
         this.memberDiscount = memberDiscount;
     }
 
-    public float getShippingWaived() {
+    public double getShippingWaived() {
         return shippingWaived;
     }
 
-    public void setShippingWaived(float shippingWaived) {
+    public void setShippingWaived(double shippingWaived) {
         this.shippingWaived = shippingWaived;
     }
 
@@ -352,11 +369,11 @@ public class CustomerOrder {
         this.cancelledAt = cancelledAt;
     }
 
-    public float getRefundDue() {
+    public double getRefundDue() {
         return refundDue;
     }
 
-    public void setRefundDue(float refundDue) {
+    public void setRefundDue(double refundDue) {
         this.refundDue = refundDue;
     }
 
@@ -494,5 +511,87 @@ public class CustomerOrder {
 
     public void setExchangeRate(String exchangeRate) {
         this.exchangeRate = exchangeRate;
+    }
+
+    public boolean isLoyaltyEligible() {
+        return loyaltyEligible;
+    }
+
+    public void setLoyaltyEligible(boolean loyaltyEligible) {
+        this.loyaltyEligible = loyaltyEligible;
+    }
+
+    public int getPointsRedeemed() {
+        return pointsRedeemed;
+    }
+
+    public void setPointsRedeemed(int pointsRedeemed) {
+        this.pointsRedeemed = pointsRedeemed;
+    }
+
+    public double getPointsDiscount() {
+        return pointsDiscount;
+    }
+
+    public void setPointsDiscount(double pointsDiscount) {
+        this.pointsDiscount = pointsDiscount;
+    }
+
+    public int getPointsEarned() {
+        return pointsEarned;
+    }
+
+    public void setPointsEarned(int pointsEarned) {
+        this.pointsEarned = pointsEarned;
+    }
+
+    public Date getPointsEarnedAt() {
+        return pointsEarnedAt;
+    }
+
+    public void setPointsEarnedAt(Date pointsEarnedAt) {
+        this.pointsEarnedAt = pointsEarnedAt;
+    }
+
+    /** What the items were paid, in the order's currency: subtotal less member discount, coupon and points. */
+    @JsonIgnore
+    public java.math.BigDecimal getItemsPaid() {
+        return works.weave.socks.orders.services.CouponService.money(subtotal)
+                .subtract(works.weave.socks.orders.services.CouponService.money(memberDiscount))
+                .subtract(works.weave.socks.orders.services.CouponService.money(discount))
+                .subtract(works.weave.socks.orders.services.CouponService.money(pointsDiscount));
+    }
+
+    /**
+     * Points this order earns when it is sent for shipping (0 for orders from before the programme, and once
+     * cancelled).
+     */
+    public int getPointsToEarn() {
+        if (!loyaltyEligible || isCancelled()) {
+            return 0;
+        }
+        java.math.BigDecimal rate = exchangeRate == null ? java.math.BigDecimal.ONE : new java.math.BigDecimal(exchangeRate);
+        return works.weave.socks.orders.values.LoyaltyRules.pointsEarned(getItemsPaid(), rate,
+                loyaltyPointsPerUsd > 0 ? loyaltyPointsPerUsd : 1);
+    }
+
+    public int getLoyaltyPointsPerUsd() {
+        return loyaltyPointsPerUsd;
+    }
+
+    public void setLoyaltyPointsPerUsd(int loyaltyPointsPerUsd) {
+        this.loyaltyPointsPerUsd = loyaltyPointsPerUsd;
+    }
+
+    public int getLoyaltyPointCents() {
+        return loyaltyPointCents;
+    }
+
+    public void setLoyaltyPointCents(int loyaltyPointCents) {
+        this.loyaltyPointCents = loyaltyPointCents;
+    }
+
+    public void setPointsToEarn(int ignored) {
+        // Computed; accepted and ignored when read back from JSON.
     }
 }

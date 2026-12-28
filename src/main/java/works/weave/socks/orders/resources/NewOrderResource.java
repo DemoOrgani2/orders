@@ -22,4 +22,6 @@ public class NewOrderResource {
      * it is refused before stock is taken or anything is charged, so the amount charged is the amount shown.
      */
     public java.math.BigDecimal expectedTotal;
+    /** Loyalty points to spend on the items (each worth 1 US cent, converted); 0 or absent for none. */
+    public Integer points;
 }

@@ -100,7 +100,7 @@ public class UnitCurrencyService {
         next.put("EUR", "0.93");
         next.put("INR", "84");
         next.put("USD", "5"); // ignored: USD is always 1
-        service.update(next, new Date());
+        service.update(next, false, new Date());
         assertEquals(new BigDecimal("0.93"), service.rate("EUR"));
         assertEquals(BigDecimal.ONE, service.rate("USD"));
         try {
@@ -111,7 +111,7 @@ public class UnitCurrencyService {
         Map<String, String> bad = new java.util.HashMap<>();
         bad.put("EUR", "-1");
         try {
-            service.update(bad, new Date());
+            service.update(bad, false, new Date());
             fail("accepted a negative rate");
         } catch (CurrencyService.UnsupportedCurrencyException e) {
             assertEquals(new BigDecimal("0.93"), service.rate("EUR")); // unchanged
@@ -137,5 +137,40 @@ public class UnitCurrencyService {
         service.reload();
         assertEquals(new BigDecimal("0.96"), service.rate("EUR"));
         assertEquals(new BigDecimal("84"), service.rate("INR"));
+    }
+
+    @Test
+    public void bigRateChangesNeedForceAndDuplicatesAreRefused() {
+        CurrencyService service = new CurrencyService("EUR=0.92,GBP=0.79,INR=83.50");
+        Map<String, String> typo = new java.util.LinkedHashMap<>();
+        typo.put("EUR", "0.92");
+        typo.put("GBP", "0.79");
+        typo.put("INR", "0.835"); // a hundred times too low
+        try {
+            service.update(typo, false, new Date());
+            fail("accepted a 99% change without force");
+        } catch (CurrencyService.UnsupportedCurrencyException e) {
+            assertTrue(e.getMessage(), e.getMessage().contains("INR 83.5 -> 0.835"));
+            assertEquals(new BigDecimal("83.5"), service.rate("INR"));
+        }
+        service.update(typo, true, new Date());
+        assertEquals(new BigDecimal("0.835"), service.rate("INR"));
+
+        Map<String, String> small = new java.util.LinkedHashMap<>();
+        small.put("EUR", "1.10"); // +19.6%: fine
+        small.put("GBP", "0.79");
+        small.put("INR", "0.835");
+        service.update(small, false, new Date());
+        assertEquals(new BigDecimal("1.1"), service.rate("EUR"));
+
+        Map<String, String> twice = new java.util.LinkedHashMap<>();
+        twice.put("EUR", "1.10");
+        twice.put("eur", "0.10");
+        try {
+            service.update(twice, true, new Date());
+            fail("accepted EUR twice");
+        } catch (CurrencyService.UnsupportedCurrencyException e) {
+            assertTrue(e.getMessage(), e.getMessage().contains("more than once"));
+        }
     }
 }

@@ -7,7 +7,7 @@ public interface RefundClient {
      * Idempotent by reference: asking again with the same reference and amount pays nothing more, so a request
      * that got no answer can be sent again.
      */
-    Outcome refund(String reference, float amount, String currency);
+    Outcome refund(String reference, java.math.BigDecimal amount, String currency);
 
     final class Outcome {
         public enum Kind {

@@ -26,7 +26,7 @@
     "paths": {
         "/orders": {
             "post": {
-                "description": "Create an order",
+                "description": "Create an order Only from the shop (X-Internal-Token). customer, address and card must be links to the user service, items to the same customer's cart on the carts service; anything else is refused and never fetched.",
                 "operationId": "/orders POST",
                 "produces": [
                     "application/hal+json;charset=UTF-8"
@@ -39,6 +39,13 @@
                         "schema": {
                             "$ref": "#/definitions/NewOrder"
                         }
+                    },
+                    {
+                        "name": "X-Internal-Token",
+                        "in": "header",
+                        "required": true,
+                        "type": "string",
+                        "description": "Internal token (INTERNAL_API_TOKEN): only the shop places orders"
                     }
                 ],
                 "responses": {
@@ -58,7 +65,10 @@
                         "description": "The total differs from expectedTotal (prices, rates, membership or coupon changed): nothing was charged"
                     },
                     "400": {
-                        "description": "Unsupported currency"
+                        "description": "Unsupported currency, missing expectedTotal, or a link that is not the configured user or carts service (or not the customer's own cart)"
+                    },
+                    "403": {
+                        "description": "Missing or wrong X-Internal-Token"
                     }
                 }
             },
@@ -111,6 +121,13 @@
                         }
                     },
                     {
+                        "name": "force",
+                        "in": "query",
+                        "required": false,
+                        "type": "boolean",
+                        "description": "Accept a rate that moves more than 25% from the one in force"
+                    },
+                    {
                         "name": "X-Admin-Token",
                         "in": "header",
                         "required": true,
@@ -126,7 +143,50 @@
                         }
                     },
                     "400": {
-                        "description": "A bad rate or an unsupported currency"
+                        "description": "A bad rate, an unsupported or duplicated currency, or a change of more than 25% without force"
+                    },
+                    "403": {
+                        "description": "Missing or wrong X-Admin-Token"
+                    }
+                }
+            }
+        },
+        "/currencies/history": {
+            "get": {
+                "description": "Management: the last 50 rate changes, newest first (when, before, after, whether forced).",
+                "operationId": "/currencies/history GET",
+                "parameters": [
+                    {
+                        "name": "X-Admin-Token",
+                        "in": "header",
+                        "required": true,
+                        "type": "string",
+                        "description": "Admin token (COUPONS_ADMIN_TOKEN)"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Changes",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "at": {
+                                        "type": "string"
+                                    },
+                                    "before": {
+                                        "type": "string"
+                                    },
+                                    "after": {
+                                        "type": "string"
+                                    },
+                                    "forced": {
+                                        "type": "boolean"
+                                    }
+                                }
+                            }
+                        }
                     },
                     "403": {
                         "description": "Missing or wrong X-Admin-Token"
@@ -216,6 +276,166 @@
                     },
                     "403": {
                         "description": "Missing or wrong X-Internal-Token"
+                    }
+                }
+            }
+        },
+        "/loyalty/{customerId}": {
+            "get": {
+                "description": "A customer's loyalty points (the sum of their ledger), the programme's rules and their latest movements. Front-end (X-Internal-Token) or administrators (X-Admin-Token).",
+                "operationId": "/loyalty/{customerId} GET",
+                "parameters": [
+                    {
+                        "name": "customerId",
+                        "in": "path",
+                        "required": true,
+                        "type": "string",
+                        "x-example": "57a98d98e4b00679b4a830b2"
+                    },
+                    {
+                        "name": "limit",
+                        "in": "query",
+                        "required": false,
+                        "type": "integer",
+                        "description": "Administrators: movements to list, up to 200 (the front-end always gets 20)"
+                    },
+                    {
+                        "name": "X-Internal-Token",
+                        "in": "header",
+                        "required": false,
+                        "type": "string"
+                    },
+                    {
+                        "name": "X-Admin-Token",
+                        "in": "header",
+                        "required": false,
+                        "type": "string"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Points",
+                        "schema": {
+                            "$ref": "#/definitions/Loyalty"
+                        }
+                    },
+                    "400": {
+                        "description": "Invalid customer id"
+                    },
+                    "403": {
+                        "description": "Missing or wrong token"
+                    }
+                }
+            }
+        },
+        "/loyalty/{customerId}/adjust": {
+            "post": {
+                "description": "Management: add (or, negative, take away) points, e.g. goodwill or a correction. \"key\" makes it apply once (the same key again changes nothing). Taking away more than the customer has needs force=true.",
+                "operationId": "/loyalty/{customerId}/adjust POST",
+                "consumes": [
+                    "application/json"
+                ],
+                "parameters": [
+                    {
+                        "name": "customerId",
+                        "in": "path",
+                        "required": true,
+                        "type": "string",
+                        "x-example": "57a98d98e4b00679b4a830b2"
+                    },
+                    {
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "points": {
+                                    "type": "integer"
+                                },
+                                "reason": {
+                                    "type": "string"
+                                },
+                                "key": {
+                                    "type": "string"
+                                }
+                            },
+                            "required": [
+                                "points"
+                            ]
+                        }
+                    },
+                    {
+                        "name": "force",
+                        "in": "query",
+                        "required": false,
+                        "type": "boolean"
+                    },
+                    {
+                        "name": "X-Admin-Token",
+                        "in": "header",
+                        "required": true,
+                        "type": "string",
+                        "description": "Admin token (COUPONS_ADMIN_TOKEN)"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "The balance afterwards",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "balance": {
+                                    "type": "integer"
+                                }
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "Bad points or key, or below zero without force"
+                    },
+                    "403": {
+                        "description": "Missing or wrong X-Admin-Token"
+                    }
+                }
+            }
+        },
+        "/loyalty/report": {
+            "get": {
+                "description": "Management: points by kind of movement, customers holding points, points outstanding, customers below zero.",
+                "operationId": "/loyalty/report GET",
+                "parameters": [
+                    {
+                        "name": "X-Admin-Token",
+                        "in": "header",
+                        "required": true,
+                        "type": "string",
+                        "description": "Admin token (COUPONS_ADMIN_TOKEN)"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Report",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "byType": {
+                                    "type": "object"
+                                },
+                                "customersWithPoints": {
+                                    "type": "integer"
+                                },
+                                "pointsOutstanding": {
+                                    "type": "integer"
+                                },
+                                "customersBelowZero": {
+                                    "type": "integer"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Missing or wrong X-Admin-Token"
                     }
                 }
             }
@@ -1456,6 +1676,31 @@
                     "type": "string",
                     "x-nullable": true,
                     "description": "Units of the currency per US dollar used to price the order; null for orders from before currencies (USD)"
+                },
+                "pointsRedeemed": {
+                    "type": "integer",
+                    "description": "Loyalty points spent on this order"
+                },
+                "pointsDiscount": {
+                    "type": "number",
+                    "description": "What the points took off, in the order's currency"
+                },
+                "pointsEarned": {
+                    "type": "integer",
+                    "description": "Points credited for this order (when it was sent for shipping); 0 until then"
+                },
+                "pointsToEarn": {
+                    "type": "integer",
+                    "description": "Points this order earns when sent for shipping: 1 per whole US dollar paid for items"
+                },
+                "pointsEarnedAt": {
+                    "type": "string",
+                    "format": "date-time",
+                    "x-nullable": true
+                },
+                "loyaltyEligible": {
+                    "type": "boolean",
+                    "description": "Placed with the loyalty programme (earns points)"
                 }
             },
             "required": [
@@ -1592,14 +1837,20 @@
                 },
                 "expectedTotal": {
                     "type": "number",
-                    "description": "Optional: the total shown to the shopper, in that currency. If the order would cost anything else it is refused (409) before stock is taken or anything is charged."
+                    "description": "Required: the total shown to the shopper, in that currency. If the order would cost anything else it is refused (409) before stock is taken or anything is charged."
+                },
+                "points": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Loyalty points to spend on the items (each worth 1 US cent, converted at the order's rate). Spent atomically before payment: refused (406) if the customer no longer has them."
                 }
             },
             "required": [
                 "customer",
                 "address",
                 "card",
-                "items"
+                "items",
+                "expectedTotal"
             ]
         },
         "CouponInput": {
@@ -2090,6 +2341,68 @@
                     "x-nullable": true
                 }
             }
+        },
+        "Loyalty": {
+            "type": "object",
+            "properties": {
+                "balance": {
+                    "type": "integer"
+                },
+                "pointsPerUsd": {
+                    "type": "integer"
+                },
+                "pointValueUsd": {
+                    "type": "string"
+                },
+                "recent": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "type": {
+                                "type": "string",
+                                "enum": [
+                                    "EARN",
+                                    "REDEEM",
+                                    "RETURN",
+                                    "REVERSE",
+                                    "ADJUST",
+                                    "EXPIRE"
+                                ]
+                            },
+                            "points": {
+                                "type": "integer"
+                            },
+                            "at": {
+                                "type": "string"
+                            },
+                            "orderId": {
+                                "type": "string"
+                            },
+                            "reason": {
+                                "type": "string",
+                                "description": "For adjustments"
+                            }
+                        }
+                    }
+                },
+                "pending": {
+                    "type": "integer",
+                    "description": "Points the customer's placed orders will earn once sent for shipping"
+                },
+                "pointValueCents": {
+                    "type": "integer",
+                    "description": "What a point is worth when spent, in US cents"
+                },
+                "expiryMonths": {
+                    "type": "integer",
+                    "description": "A balance expires after this many months without any points activity (0: never)"
+                }
+            },
+            "required": [
+                "balance",
+                "recent"
+            ]
         }
     }
 }
