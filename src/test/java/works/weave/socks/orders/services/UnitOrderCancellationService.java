@@ -210,6 +210,8 @@ public class UnitOrderCancellationService {
         // Placed, with a ship-after time no earlier than now (kept if the cancellation window is still open).
         assertEquals("PLACED", ((com.mongodb.DBObject) u.getValue().getUpdateObject().get("$set")).get("status"));
         assertEquals(now, ((com.mongodb.DBObject) u.getValue().getUpdateObject().get("$max")).get("shipAfter"));
+        // Tracking: confirmed now (it was Pending until the payment was confirmed).
+        assertEquals(now, ((com.mongodb.DBObject) u.getValue().getUpdateObject().get("$set")).get("confirmedAt"));
         verifyZeroInteractions(inventory, coupons);
     }
 
@@ -253,6 +255,70 @@ public class UnitOrderCancellationService {
         verify(mongo).findOne(q.capture(), eq(CustomerOrder.class));
         assertFalse(q.getValue().toString().contains("shipmentRequestedAt"));
         verify(inventory).release("ref");
+    }
+
+    @Test
+    public void aDeliveredOrderIsCancelledOnlyWithAfterDelivery() {
+        CustomerOrder delivered = order("PLACED", "ref", null);
+        delivered.setShipment(new works.weave.socks.orders.entities.Shipment("s1", "cust"));
+        delivered.setShipmentRequestedAt(now);
+        delivered.setDeliveredAt(now);
+        // force alone: the match excludes delivered orders, and the refusal says how to do it on purpose
+        when(mongo.findOne(any(Query.class), eq(CustomerOrder.class))).thenReturn(null).thenReturn(delivered);
+        try {
+            service.cancel(ID, null, true, now);
+            fail("expected OrderNotCancellableException");
+        } catch (OrderCancellationService.OrderNotCancellableException e) {
+            assertTrue(e.getMessage(), e.getMessage().contains("afterDelivery=true"));
+        }
+        org.mockito.ArgumentCaptor<Query> q = org.mockito.ArgumentCaptor.forClass(Query.class);
+        verify(mongo, atLeastOnce()).findOne(q.capture(), eq(CustomerOrder.class));
+        assertTrue(q.getAllValues().get(0).toString().contains("deliveredAt"));
+        verifyZeroInteractions(inventory, coupons);
+
+        // force and afterDelivery: cancelled and refunded, stock back
+        reset(mongo);
+        CustomerOrder after = order("CANCELLED", "ref", null);
+        after.setDeliveredAt(now);
+        stubPlaced(delivered, after);
+        service.cancel(ID, null, true, true, now);
+        verify(mongo).findOne(q.capture(), eq(CustomerOrder.class));
+        assertFalse(q.getValue().toString().contains("deliveredAt"));
+        verify(inventory).release("ref");
+
+        // a customer is told plainly
+        reset(mongo);
+        when(mongo.findOne(any(Query.class), eq(CustomerOrder.class))).thenReturn(null).thenReturn(delivered);
+        try {
+            service.cancel(ID, "cust", false, now);
+            fail("expected OrderNotCancellableException");
+        } catch (OrderCancellationService.OrderNotCancellableException e) {
+            assertTrue(e.getMessage(), e.getMessage().contains("has been delivered"));
+        }
+    }
+
+    @Test
+    public void aDeliveredOrderWithReturnsIsNotCancelledAsAWhole() {
+        CustomerOrder delivered = order("PLACED", "ref", null);
+        delivered.setShipment(new works.weave.socks.orders.entities.Shipment("s1", "cust"));
+        delivered.setDeliveredAt(now);
+        delivered.setActiveReturns(1);
+        when(mongo.findOne(any(Query.class), eq(CustomerOrder.class))).thenReturn(null).thenReturn(delivered);
+        try {
+            service.cancel(ID, null, true, true, now);
+            fail("expected OrderNotCancellableException");
+        } catch (OrderCancellationService.OrderNotCancellableException e) {
+            assertTrue(e.getMessage(), e.getMessage().contains("return requests"));
+        }
+        org.mockito.ArgumentCaptor<Query> q = org.mockito.ArgumentCaptor.forClass(Query.class);
+        verify(mongo, atLeastOnce()).findOne(q.capture(), eq(CustomerOrder.class));
+        assertTrue(q.getAllValues().get(0).toString().contains("activeReturns"));
+        verifyZeroInteractions(inventory, coupons);
+    }
+
+    @Test(expected = IllegalArgumentException.class)
+    public void afterDeliveryNeedsForce() {
+        service.cancel(ID, null, false, true, now);
     }
 
     @Test

@@ -15,7 +15,8 @@ import java.util.regex.Pattern;
 /**
  * Orders can only be created (POST /orders, priced by OrdersController), read, and cancelled
  * (POST /orders/{id}/cancel), settled, refunded or have their shipment settled by an administrator
- * (POST /orders/{id}/payment, /orders/{id}/refunded, /orders/{id}/refund, /orders/{id}/shipment):
+ * (POST /orders/{id}/payment, /orders/{id}/refunded, /orders/{id}/refund, /orders/{id}/shipment) or marked
+ * delivered (POST /orders/{id}/delivered), or have a return requested (POST /orders/{id}/returns, ReturnsController):
  * OrderCancellationController, which changes only status, refund and shipment fields. Spring Data REST would otherwise
  * accept PUT, PATCH and DELETE on /orders/{id}, rewriting recorded totals and member savings; it also parses the
  * body before checking the method, so its error replies leaked internal details. Refused here, before any of that.
@@ -37,7 +38,7 @@ public class ReadOnlyOrdersFilter extends OncePerRequestFilter {
 
     private static final org.springframework.web.util.UrlPathHelper PATHS = new org.springframework.web.util.UrlPathHelper();
 
-    private static final Pattern CANCEL = Pattern.compile("^/orders/[a-f0-9]{24}/(cancel|payment|refunded|refund|shipment)$");
+    private static final Pattern CANCEL = Pattern.compile("^/orders/[a-f0-9]{24}/(cancel|payment|refunded|refund|shipment|delivered|returns)$");
 
     private static boolean isOrders(String path) {
         String p = path.toLowerCase(java.util.Locale.ROOT);

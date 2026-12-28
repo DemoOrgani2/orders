@@ -390,7 +390,12 @@ public class MembershipService {
      * the fee is charged in, so they can be added up across orders in different currencies.
      */
     static BigDecimal savingsInBase(CustomerOrder order) {
-        BigDecimal saved = CouponService.money(order.getMemberDiscount()).add(CouponService.money(order.getShippingWaived()));
+        // Returned items no longer count as saved; an order returned in full saved nothing.
+        if (order.isFullyReturned()) {
+            return BigDecimal.ZERO.setScale(2);
+        }
+        BigDecimal saved = CouponService.money(order.getMemberDiscount()).subtract(CouponService.money(order.getReturnedMemberDiscount()))
+                .max(BigDecimal.ZERO).add(CouponService.money(order.getShippingWaived()));
         return CurrencyService.BASE.equals(order.getCurrency()) ? saved : CurrencyService.toBase(saved, order.getExchangeRate());
     }
 

@@ -53,6 +53,11 @@ public class PaymentRefundClient implements RefundClient {
 
     @Override
     public Outcome refund(String reference, java.math.BigDecimal amount, String currency) {
+        return refund(reference, null, amount, currency);
+    }
+
+    @Override
+    public Outcome refund(String reference, String key, java.math.BigDecimal amount, String currency) {
         if (refundToken == null || refundToken.isEmpty()) {
             return Outcome.retry("refunds are not configured (PAYMENT_REFUND_TOKEN is not set)");
         }
@@ -60,6 +65,9 @@ public class PaymentRefundClient implements RefundClient {
         body.put("reference", reference);
         body.put("amount", amount);
         body.put("currency", currency); // must be the charge's currency: payment refuses any other
+        if (key != null) {
+            body.put("key", key); // one of several partial refunds of this charge, paid once
+        }
         try {
             Reply reply = rest.exchange(RequestEntity.post(config.getPaymentRefundUri())
                     .contentType(MediaType.APPLICATION_JSON).accept(MediaType.APPLICATION_JSON)

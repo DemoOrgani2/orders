@@ -5,9 +5,9 @@
 // membership for the test customer in the spec's x-example (granted, then revoked). No card is charged.
 // Skipped: POST /orders (needs the user, cart and payment mocks of the upstream test setup),
 // POST /memberships/{id}/payment (needs a payment of unknown outcome), and the inventory writes that would change
-// real orders, refunds, shipments or stock (POST /orders/{id}/cancel, /payment, /refunded, /refund, /shipment,
+// real orders, refunds, shipments or stock (POST /orders/{id}/cancel, /payment, /refunded, /refund, /shipment, /delivered,
 // PUT /stock/{id}, POST /stock/{id}/adjust; covered by the unit tests and coupons/inventory-browser-check.js).
-// GET /refunds, /unconfirmed-payments, /unconfirmed-shipments and /stock are checked.
+// GET /refunds, /unconfirmed-payments, /unconfirmed-shipments, /in-transit and /stock are checked.
 //
 //   COUPONS_ADMIN_TOKEN=... INTERNAL_API_TOKEN=... dredd api-spec/orders.json http://<orders> \
 //       --hookfiles=api-spec/hooks-live.js
@@ -26,6 +26,27 @@ function adminPost(path, done) {
     const req = http.request({ host: url.hostname, port: url.port, path: url.pathname + url.search, method: 'POST',
         headers: { 'X-Admin-Token': ADMIN } }, (res) => { res.resume(); res.on('end', () => done(res.statusCode)); });
     req.on('error', () => done(0));
+    req.end();
+}
+
+// One of the customer's delivered orders (read with the internal token), or null.
+function deliveredOrderOf(customer, done) {
+    const url = new URL('/orders/search/customerId?custId=' + encodeURIComponent(customer), server);
+    const req = http.request({ host: url.hostname, port: url.port, path: url.pathname + url.search, method: 'GET',
+        headers: { 'X-Internal-Token': INTERNAL, 'Accept': 'application/json' } }, (res) => {
+        let body = '';
+        res.on('data', (d) => { body += d; });
+        res.on('end', () => {
+            try {
+                const orders = JSON.parse(body)._embedded.customerOrders;
+                const o = orders.find((x) => x.trackingStatus === 'DELIVERED');
+                done(o ? o._links.self.href.split('/').pop() : null);
+            } catch (e) {
+                done(null);
+            }
+        });
+    });
+    req.on('error', () => done(null));
     req.end();
 }
 
@@ -97,10 +118,30 @@ hooks.beforeEach((t, done) => {
     if (/^GET \/preferences\//.test(r)) {
         t.request.headers['X-Internal-Token'] = INTERNAL;
     }
-    if (/^POST \/orders\/[^/]+\/(cancel|payment|refunded|refund|shipment)$/.test(r) || /^(PUT|POST) \/stock\//.test(r)) {
+    // Returns: requests and their steps change real orders, stock and refunds (covered by the unit tests and
+    // coupons/returns-browser-check.js). The per-order overview is checked on one of the test customer's delivered
+    // orders (below).
+    if (/^POST \/orders\/[^/]+\/returns$/.test(r) || /^POST \/returns\//.test(r)) {
         t.skip = true;
     }
-    if (r === 'GET /refunds' || r === 'GET /unconfirmed-payments' || r === 'GET /unconfirmed-shipments' || r === 'GET /stock'
+    if (/^GET \/orders\/[^/]+\/returns$/.test(r)) {
+        t.request.headers['X-Internal-Token'] = INTERNAL;
+        const customer = new URL(t.fullPath, server).searchParams.get('customerId');
+        return deliveredOrderOf(customer, (id) => {
+            if (!id) {
+                hooks.log('no delivered order of ' + customer + ': skipping ' + r);
+                t.skip = true;
+            } else {
+                t.fullPath = t.fullPath.replace(/\/orders\/[^/]+\/returns/, '/orders/' + id + '/returns');
+                t.request.uri = t.fullPath;
+            }
+            done();
+        });
+    }
+    if (/^POST \/orders\/[^/]+\/(cancel|payment|refunded|refund|shipment|delivered)$/.test(r) || /^(PUT|POST) \/stock\//.test(r)) {
+        t.skip = true;
+    }
+    if (r === 'GET /refunds' || r === 'GET /unconfirmed-payments' || r === 'GET /unconfirmed-shipments' || r === 'GET /in-transit' || r === 'GET /returns' || r === 'GET /stock'
         || r === 'GET /currencies/history') {
         t.request.headers['X-Admin-Token'] = ADMIN;
     }

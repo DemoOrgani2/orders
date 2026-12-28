@@ -52,6 +52,17 @@ public class InventoryService {
      * @throws InventoryUnavailableException if stock could not be checked; no order should be placed
      */
     public String reserve(List<Item> items) {
+        return reserve(items, BASKET_ADVICE);
+    }
+
+    /** What a shopper is told to do when stock is short at checkout from the basket. */
+    public static final String BASKET_ADVICE = "Please update your basket";
+
+    /**
+     * As {@link #reserve(List)}, telling the shopper {@code advice} (e.g. "Please choose a smaller quantity") if
+     * stock is short.
+     */
+    public String reserve(List<Item> items, String advice) {
         Map<String, Integer> totals = new LinkedHashMap<>();
         for (Item item : items) {
             totals.merge(item.getItemId(), item.getQuantity(), Integer::sum);
@@ -66,13 +77,40 @@ public class InventoryService {
             LOG.info("Reserved stock " + reference + " for " + lines.size() + " item(s)");
             return reference;
         } catch (InventoryClient.OutOfStockException e) {
-            throw new OutOfStockException(describe(e.getShortages()));
+            throw new OutOfStockException(describe(e.getShortages(), advice));
         } catch (InventoryClient.InventoryUnavailableException e) {
             // The catalogue may have taken the stock even though we got no clear answer: give it back later.
             LOG.warn("Stock reservation " + reference + " failed: " + e.getMessage());
             queueRelease(reference, new Date(System.currentTimeMillis() + UNCERTAIN_RELEASE_DELAY_MS), e.getMessage());
             throw new InventoryUnavailableException(
                     "We could not check stock for your order right now, so it was not placed. Please try again shortly.");
+        }
+    }
+
+    /**
+     * As {@link #reserve(List, String)}, under a reference chosen by the caller (letters, digits, '-' and '_', at
+     * most 64). Asking again with the same reference returns the same reservation (catalogue takes the stock once),
+     * so a caller that got no answer can safely ask again. Nothing is given back on its own if the answer is
+     * unclear: the caller retries, or releases the reference itself.
+     */
+    public String reserveWithReference(List<Item> items, String advice, String reference) {
+        Map<String, Integer> totals = new LinkedHashMap<>();
+        for (Item item : items) {
+            totals.merge(item.getItemId(), item.getQuantity(), Integer::sum);
+        }
+        List<InventoryClient.StockLine> lines = new ArrayList<>();
+        for (Map.Entry<String, Integer> e : totals.entrySet()) {
+            lines.add(new InventoryClient.StockLine(e.getKey(), e.getValue()));
+        }
+        try {
+            client.reserve(reference, lines);
+            LOG.info("Reserved stock " + reference + " for " + lines.size() + " item(s)");
+            return reference;
+        } catch (InventoryClient.OutOfStockException e) {
+            throw new OutOfStockException(describe(e.getShortages(), advice));
+        } catch (InventoryClient.InventoryUnavailableException e) {
+            LOG.warn("Stock reservation " + reference + " failed: " + e.getMessage());
+            throw new InventoryUnavailableException("Stock could not be checked right now: " + e.getMessage());
         }
     }
 
@@ -136,6 +174,10 @@ public class InventoryService {
 
     /** Shopper-facing description of what is short, e.g. "Holy is out of stock. Only 2 of Classic are left." */
     static String describe(List<InventoryClient.Shortage> shortages) {
+        return describe(shortages, BASKET_ADVICE);
+    }
+
+    static String describe(List<InventoryClient.Shortage> shortages, String advice) {
         StringBuilder message = new StringBuilder();
         for (InventoryClient.Shortage s : shortages) {
             String name = s.name != null && !s.name.isEmpty() ? s.name : "An item in your basket";
@@ -150,7 +192,7 @@ public class InventoryService {
                         .append(s.requested).append(").");
             }
         }
-        message.append(" Please update your basket: your order was not placed and you have not been charged.");
+        message.append(' ').append(advice).append(": your order was not placed and you have not been charged.");
         return message.toString();
     }
 

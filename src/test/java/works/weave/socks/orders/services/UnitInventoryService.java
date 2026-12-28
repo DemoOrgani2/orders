@@ -71,6 +71,13 @@ public class UnitInventoryService {
     }
 
     @Test
+    public void buyNowShortagesAskForASmallerQuantity() {
+        assertEquals("Only 1 of Holy is left (you asked for 2). Please choose a smaller quantity: your order was not "
+                + "placed and you have not been charged.", InventoryService.describe(Collections.singletonList(
+                new InventoryClient.Shortage("h", "Holy", 2, 1)), "Please choose a smaller quantity"));
+    }
+
+    @Test
     public void oneLeftIsSingular() {
         assertTrue(InventoryService.describe(Collections.singletonList(
                 new InventoryClient.Shortage("h", "Holy", 2, 1))).startsWith("Only 1 of Holy is left (you asked for 2)."));

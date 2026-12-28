@@ -67,6 +67,9 @@ public class OrdersController {
     private InventoryService inventoryService;
 
     @Autowired
+    private works.weave.socks.orders.services.CatalogueService catalogueService;
+
+    @Autowired
     private CurrencyService currencyService;
 
     @Autowired
@@ -101,8 +104,20 @@ public class OrdersController {
         tokens.requireInternal(internalToken);
         try {
 
-            if (item.address == null || item.customer == null || item.card == null || item.items == null) {
+            if (item.address == null || item.customer == null || item.card == null
+                    || (item.items == null && item.buyNow == null)) {
                 throw new InvalidOrderException("Invalid order request. Order requires customer, address, card and items.");
+            }
+            NewOrderResource.BuyNow buyNow = item.buyNow;
+            // What the shopper is told to check if the order is refused: the basket, or the buy-now order page.
+            String checkYour = buyNow != null ? "order" : "basket";
+            if (buyNow != null) {
+                if (buyNow.quantity == null || buyNow.quantity < 1) {
+                    throw new InvalidOrderException("Invalid order request. Item quantities must be at least 1.");
+                }
+                if (buyNow.quantity > maxQuantityPerItem) {
+                    throw new InvalidOrderException("You can order at most " + maxQuantityPerItem + " of each sock.");
+                }
             }
             if (item.expectedTotal == null) {
                 throw new InvalidOrderException("Invalid order request. The total shown to the customer is required.");
@@ -126,12 +141,16 @@ public class OrdersController {
             Future<Resource<Card>> cardFuture = asyncGetService.getResource(item.card, new TypeReferences
                     .ResourceType<Card>() {
             });
-            Future<List<Item>> itemsFuture = asyncGetService.getDataList(item.items, new
+            // Buy now: no cart. The one sock is priced from the catalogue, and the customer's cart is not read (and
+            // never changed: orders does not change carts).
+            Future<List<Item>> itemsFuture = buyNow != null ? null : asyncGetService.getDataList(item.items, new
                     ParameterizedTypeReference<List<Item>>() {
             });
             LOG.debug("End of calls.");
 
-            List<Item> items = itemsFuture.get(timeout, TimeUnit.SECONDS);
+            List<Item> items = buyNow != null
+                    ? java.util.Collections.singletonList(catalogueService.buyNowItem(buyNow.itemId, buyNow.quantity))
+                    : itemsFuture.get(timeout, TimeUnit.SECONDS);
             if (items == null || items.isEmpty()) {
                 throw new InvalidOrderException("Invalid order request. The cart is empty.");
             }
@@ -142,7 +161,7 @@ public class OrdersController {
                 }
                 if (perItem.merge(i.getItemId(), i.getQuantity(), Integer::sum) > maxQuantityPerItem) {
                     throw new InvalidOrderException("You can order at most " + maxQuantityPerItem
-                            + " of each sock. Please update your basket.");
+                            + " of each sock. Please update your " + checkYour + ".");
                 }
             }
             // Priced in the shopper's currency: each catalogue (USD) price is converted once, and everything below
@@ -170,16 +189,18 @@ public class OrdersController {
             boolean renewalWasDue = MembershipService.isRenewalDue(membershipBefore, now);
             boolean shownAsMember = renewalWasDue || (membershipBefore != null && membershipBefore.isCurrent(now));
             BigDecimal standardShipping = fromBase.apply(MembershipService.STANDARD_SHIPPING);
-            Pricing quoted = price(item.coupon, subtotal, shownAsMember, standardShipping, customerId, fromBase, points, rate);
-            checkShownTotal(item.expectedTotal, quoted.total, currency);
+            Pricing quoted = price(item.coupon, subtotal, shownAsMember, standardShipping, customerId, fromBase, points, rate,
+                    checkYour);
+            checkShownTotal(item.expectedTotal, quoted.total, currency, checkYour);
             if (points > 0 && loyalty.balance(customerId) < points) {
                 throw new InvalidOrderException("You do not have " + points + " loyalty points any more. Your order was "
-                        + "not placed: please check your basket.");
+                        + "not placed: please check your " + checkYour + ".");
             }
 
             // Take the stock (all items or none) before charging, so nothing is charged for an order that cannot be
             // filled. Given back below if the order is not placed.
-            String stockReservation = inventoryService.reserve(items);
+            String stockReservation = inventoryService.reserve(items,
+                    buyNow != null ? "Please choose a smaller quantity" : InventoryService.BASKET_ADVICE);
             boolean placed = false;
             boolean charged = false;
             String[] spentWith = new String[1]; // payment reference the points were spent with, if any
@@ -187,11 +208,11 @@ public class OrdersController {
                 boolean member = membershipService.isMemberRenewing(customerId, now);
                 if (renewalWasDue && !member) {
                     throw new InvalidOrderException("Your Premium renewal could not be completed, so member prices no "
-                            + "longer apply. Your order was not placed: please check your basket.");
+                            + "longer apply. Your order was not placed: please check your " + checkYour + ".");
                 }
                 // Membership changed in between (e.g. ended a moment ago): re-price, and check the shown total again.
                 Pricing pricing = member == shownAsMember ? quoted
-                        : price(item.coupon, subtotal, member, standardShipping, customerId, fromBase, points, rate);
+                        : price(item.coupon, subtotal, member, standardShipping, customerId, fromBase, points, rate, checkYour);
                 BigDecimal memberDiscount = pricing.memberDiscount;
                 BigDecimal shipping = pricing.shipping;
                 AppliedDiscount appliedDiscount = pricing.coupon;
@@ -208,14 +229,15 @@ public class OrdersController {
                 boolean pointsSpent = false;
                 try {
                     BigDecimal total = pricing.total;
-                    checkShownTotal(item.expectedTotal, total, currency);
+                    checkShownTotal(item.expectedTotal, total, currency, checkYour);
                     BigDecimal amount = total; // exact, to payment and to the order record
                     // Spend the points before charging (atomically: never more than the customer has); given back
                     // below if the order fails before payment.
                     if (points > 0) {
                         if (!loyalty.redeem(customerId, paymentReference, points, now)) {
                             throw new InvalidOrderException("You do not have " + points + " loyalty points any more. "
-                                    + "Your order was not placed and you have not been charged: please check your basket.");
+                                    + "Your order was not placed and you have not been charged: please check your "
+                                    + checkYour + ".");
                         }
                         pointsSpent = true;
                         spentWith[0] = paymentReference;
@@ -302,7 +324,11 @@ public class OrdersController {
                     order.setCurrency(currency);
                     order.setExchangeRate(rate.toPlainString());
                     order.setStatus(paymentUnknown ? CustomerOrder.STATUS_PAYMENT_UNCONFIRMED : CustomerOrder.STATUS_PLACED);
+                    if (!paymentUnknown) {
+                        order.setConfirmedAt(order.getDate()); // paid: confirmed as it is placed
+                    }
                     order.setStockReservation(stockReservation);
+                    order.setBuyNow(buyNow != null);
                     // The reference also keys the points spent; no charge was recorded under it when nothing was paid
                     // (refundDue is 0 then, so nothing is ever refunded against it).
                     order.setPaymentReference(paymentReference);
@@ -433,7 +459,7 @@ public class OrdersController {
 
     private Pricing price(String coupon, BigDecimal subtotal, boolean member, BigDecimal standardShipping,
                           String customerId, java.util.function.UnaryOperator<BigDecimal> fromBase, int points,
-                          BigDecimal rate) {
+                          BigDecimal rate, String checkYour) {
         BigDecimal memberDiscount = member ? MembershipService.memberDiscount(subtotal) : BigDecimal.ZERO.setScale(2);
         BigDecimal shipping = member ? BigDecimal.ZERO.setScale(2) : standardShipping;
         BigDecimal afterMemberDiscount = subtotal.subtract(memberDiscount);
@@ -450,19 +476,20 @@ public class OrdersController {
         BigDecimal itemsLeft = afterMemberDiscount.subtract(discount);
         BigDecimal pointsDiscount = works.weave.socks.orders.values.LoyaltyRules.valueOf(points, rate, loyaltyRules.getPointCents());
         if (pointsDiscount.compareTo(itemsLeft) > 0) {
-            throw new InvalidOrderException("That is more loyalty points than this order's items cost. Please check your basket.");
+            throw new InvalidOrderException("That is more loyalty points than this order's items cost. Please check your "
+                    + checkYour + ".");
         }
         BigDecimal total = itemsLeft.subtract(pointsDiscount).add(shipping).setScale(2, RoundingMode.HALF_UP);
         return new Pricing(memberDiscount, shipping, applied, discount, pointsDiscount, total);
     }
 
     /** Refuses the order if the shopper was shown another total (prices, rates, membership or coupon changed). */
-    private void checkShownTotal(BigDecimal expectedTotal, BigDecimal total, String currency) {
+    private void checkShownTotal(BigDecimal expectedTotal, BigDecimal total, String currency, String checkYour) {
         if (expectedTotal != null && expectedTotal.compareTo(total) != 0) {
             LOG.info("Order refused: shown " + expectedTotal + " " + currency + ", now " + total);
-            throw new PriceChangedException("Prices have changed since your basket was shown: it now comes to "
-                    + total.toPlainString() + " " + currency + ". Your order was not placed and you have not been "
-                    + "charged. Please check your basket.");
+            throw new PriceChangedException("Prices have changed since your " + checkYour + " was shown: it now comes "
+                    + "to " + total.toPlainString() + " " + currency + ". Your order was not placed and you have not "
+                    + "been charged. Please check your " + checkYour + ".");
         }
     }
 

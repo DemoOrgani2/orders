@@ -46,6 +46,7 @@ public class UnitReadOnlyOrdersFilter {
         assertEquals(200, status("POST", "/orders/" + ID + "/cancel"));
         assertEquals(200, status("POST", "/orders/" + ID + "/refund"));
         assertEquals(200, status("POST", "/orders/" + ID + "/shipment"));
+        assertEquals(200, status("POST", "/orders/" + ID + "/delivered"));
         assertEquals(200, status("GET", "/health"));
     }
 

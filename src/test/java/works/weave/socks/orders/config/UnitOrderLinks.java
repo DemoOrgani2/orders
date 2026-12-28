@@ -77,6 +77,26 @@ public class UnitOrderLinks {
     }
 
     @Test
+    public void aBuyNowOrderNamesNoCart() {
+        NewOrderResource o = good();
+        o.items = null;
+        o.buyNow = new NewOrderResource.BuyNow();
+        o.buyNow.itemId = "3395a43e-2d88-40de-b95f-e00e1502085b";
+        o.buyNow.quantity = 1;
+        links.check(o);
+        o.items = URI.create("http://carts/carts/" + C + "/items"); // both: refused
+        refused(o);
+        o = good();
+        o.items = null; // neither: refused
+        refused(o);
+        o = good();
+        o.items = null;
+        o.buyNow = new NewOrderResource.BuyNow();
+        o.customer = URI.create("http://evil.example/customers/" + C); // the other links are still checked
+        refused(o);
+    }
+
+    @Test
     public void largeAmountsGoToPaymentExactly() throws Exception {
         PaymentRequest r = new PaymentRequest(null, null, null, new BigDecimal("200000.07"));
         String json = new ObjectMapper().writeValueAsString(r);

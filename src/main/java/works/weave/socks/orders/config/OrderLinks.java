@@ -14,7 +14,7 @@ import java.util.regex.Pattern;
  * Checks the links in a new order before orders fetches them: the customer, address and card must be on the user
  * service and the items must be the same customer's cart on the carts service, as the shop sends them, e.g.
  * http://user/customers/{id}, http://user/addresses/{id}, http://user/cards/{id}, http://carts/carts/{customerId}/items.
- * Anything else is refused, so orders never fetches an address chosen by the caller, and never prices an order from
+ * A buy-now order names no cart (orders prices its single sock from the catalogue). Anything else is refused, so orders never fetches an address chosen by the caller, and never prices an order from
  * someone else's cart or a server that makes up prices.
  */
 @Component
@@ -38,7 +38,11 @@ public class OrderLinks {
         String customerId = customerIdOf(order.customer);
         match(order.address, userHost, ADDRESS);
         match(order.card, userHost, CARD);
-        if (!customerId.equals(match(order.items, cartsHost, ITEMS))) {
+        // Either the customer's own cart, or a buy-now line (priced by orders from the catalogue): never both.
+        if ((order.items == null) == (order.buyNow == null)) {
+            throw new InvalidOrderLinkException();
+        }
+        if (order.items != null && !customerId.equals(match(order.items, cartsHost, ITEMS))) {
             throw new InvalidOrderLinkException();
         }
     }

@@ -9,6 +9,14 @@ public interface RefundClient {
      */
     Outcome refund(String reference, java.math.BigDecimal amount, String currency);
 
+    /**
+     * Pays back part of a charge under its own key (e.g. one per return), each key at most once; all of a charge's
+     * refunds together never exceed it.
+     */
+    default Outcome refund(String reference, String key, java.math.BigDecimal amount, String currency) {
+        return refund(reference, amount, currency);
+    }
+
     final class Outcome {
         public enum Kind {
             /** Paid back. */

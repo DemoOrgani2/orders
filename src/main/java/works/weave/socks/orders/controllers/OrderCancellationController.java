@@ -58,6 +58,9 @@ public class OrderCancellationController {
     private ShipmentDispatcher shipments;
 
     @Autowired
+    private works.weave.socks.orders.services.OrderTrackingService tracking;
+
+    @Autowired
     private ObjectMapper json;
 
     private static String orderId(String id) {
@@ -71,6 +74,7 @@ public class OrderCancellationController {
     public CustomerOrder cancel(@PathVariable("id") String id,
                                 @RequestParam(value = "customerId", required = false) String customerId,
                                 @RequestParam(value = "force", defaultValue = "false") boolean force,
+                                @RequestParam(value = "afterDelivery", defaultValue = "false") boolean afterDelivery,
                                 @RequestHeader(value = ApiTokens.INTERNAL_HEADER, required = false) String internalToken,
                                 @RequestHeader(value = ApiTokens.ADMIN_HEADER, required = false) String adminToken) {
         if (adminToken != null) {
@@ -82,8 +86,12 @@ public class OrderCancellationController {
                 throw new OrderCancellationService.OrderNotFoundException("Order not found.");
             }
             force = false; // only administrators can force
+            afterDelivery = false;
         }
-        return orders.cancel(orderId(id), customerId, force, new Date());
+        if (afterDelivery && !force) {
+            throw new BadRequestException("afterDelivery needs force=true.");
+        }
+        return orders.cancel(orderId(id), customerId, force, afterDelivery, new Date());
     }
 
     @RequestMapping(path = "/orders/{id}/payment", method = RequestMethod.POST, produces = MediaType.APPLICATION_JSON_VALUE)
@@ -136,6 +144,35 @@ public class OrderCancellationController {
             throw new BadRequestException("shipmentId must be letters, digits and dashes, and only with sent=true.");
         }
         return shipments.settle(orderId(id), sent, shipmentId, new Date());
+    }
+
+    /** The carrier delivered the parcel (administrators, or the carrier's integration with the admin token). */
+    @RequestMapping(path = "/orders/{id}/delivered", method = RequestMethod.POST, produces = MediaType.APPLICATION_JSON_VALUE)
+    public CustomerOrder delivered(@PathVariable("id") String id,
+                                   @RequestHeader(value = ApiTokens.ADMIN_HEADER, required = false) String adminToken) {
+        tokens.requireAdmin(adminToken);
+        return tracking.markDelivered(orderId(id), new Date());
+    }
+
+    /** Orders shipped and not yet delivered, oldest shipment first (at most 500). */
+    @RequestMapping(path = "/in-transit", method = RequestMethod.GET, produces = MediaType.APPLICATION_JSON_VALUE)
+    public List<Map<String, Object>> inTransit(@RequestHeader(value = ApiTokens.ADMIN_HEADER, required = false) String adminToken) {
+        tokens.requireAdmin(adminToken);
+        // Only what is needed to follow the parcels up: never card, customer or address details.
+        List<Map<String, Object>> out = new java.util.ArrayList<>();
+        for (CustomerOrder o : tracking.inTransitOrders()) {
+            Map<String, Object> row = new java.util.LinkedHashMap<>();
+            row.put("id", o.getId());
+            row.put("customerId", o.getCustomerId());
+            row.put("shipmentId", o.getShipment() == null ? null : o.getShipment().getId());
+            java.text.SimpleDateFormat iso = new java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSZ");
+            iso.setTimeZone(java.util.TimeZone.getTimeZone("UTC"));
+            Date shippedAt = o.getShipmentRequestedAt() != null ? o.getShipmentRequestedAt() : o.getDate();
+            row.put("shippedAt", shippedAt == null ? null : iso.format(shippedAt));
+            row.put("trackingStatus", o.getTrackingStatus());
+            out.add(row);
+        }
+        return out;
     }
 
     @RequestMapping(path = "/unconfirmed-payments", method = RequestMethod.GET, produces = MediaType.APPLICATION_JSON_VALUE)

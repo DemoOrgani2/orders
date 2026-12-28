@@ -98,6 +98,280 @@ public class CustomerOrder {
     /** PLACED, PAYMENT_UNCONFIRMED or CANCELLED. Orders saved before statuses existed have none, and are PLACED. */
     private String status;
 
+    /** Tracking statuses shown to customers (derived, see {@link #getTrackingStatus}). */
+    public static final String TRACKING_PENDING = "PENDING";
+    public static final String TRACKING_CONFIRMED = "CONFIRMED";
+    public static final String TRACKING_SHIPPED = "SHIPPED";
+    public static final String TRACKING_DELIVERED = "DELIVERED";
+    public static final String TRACKING_CANCELLED = "CANCELLED";
+
+    /** When the payment was confirmed (at placement, or when an on-hold payment was settled as paid). */
+    @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = ISO, timezone = "UTC")
+    private Date confirmedAt;
+
+    /** When the parcel was delivered (reported by the carrier or an administrator). Only for shipped orders. */
+    @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = ISO, timezone = "UTC")
+    private Date deliveredAt;
+
+    public Date getConfirmedAt() {
+        return confirmedAt;
+    }
+
+    public void setConfirmedAt(Date confirmedAt) {
+        this.confirmedAt = confirmedAt;
+    }
+
+    /** Who reported the delivery: "admin" (POST /orders/{id}/delivered) or "simulated-carrier". */
+    private String deliveredBy;
+
+    public String getDeliveredBy() {
+        return deliveredBy;
+    }
+
+    public void setDeliveredBy(String deliveredBy) {
+        this.deliveredBy = deliveredBy;
+    }
+
+    public Date getDeliveredAt() {
+        return deliveredAt;
+    }
+
+    public void setDeliveredAt(Date deliveredAt) {
+        this.deliveredAt = deliveredAt;
+    }
+
+    /**
+     * Where the order is, for the customer: PENDING (payment being confirmed), CONFIRMED (paid, waiting to be
+     * shipped), SHIPPED (accepted by shipping), DELIVERED, or CANCELLED. Derived from the order's own fields, so it
+     * never disagrees with them and needs no migration.
+     */
+    public String getTrackingStatus() {
+        String s = getStatus();
+        if (STATUS_CANCELLED.equals(s)) {
+            return TRACKING_CANCELLED;
+        }
+        if (STATUS_PAYMENT_UNCONFIRMED.equals(s)) {
+            return TRACKING_PENDING;
+        }
+        if (deliveredAt != null) {
+            return TRACKING_DELIVERED;
+        }
+        if (shipment != null) {
+            return TRACKING_SHIPPED;
+        }
+        return TRACKING_CONFIRMED;
+    }
+
+    /** When the payment was confirmed; for orders from before this was recorded, their date if they were paid. */
+    private Date confirmedAtOrInferred() {
+        if (confirmedAt != null) {
+            return confirmedAt;
+        }
+        String s = getStatus();
+        if (STATUS_PAYMENT_UNCONFIRMED.equals(s)) {
+            return null;
+        }
+        // Older cancelled orders: paid (and so confirmed) if a refund was owed, they were shipped, or there was
+        // nothing to pay (loyalty points covered it: such orders are never put on hold).
+        if (STATUS_CANCELLED.equals(s) && !(refundDue > 0) && shipment == null && total > 0) {
+            return null;
+        }
+        return date;
+    }
+
+    /** The steps this order has reached, in order, each with its time (oldest first). */
+    public List<works.weave.socks.orders.values.TrackingEvent> getTracking() {
+        List<works.weave.socks.orders.values.TrackingEvent> events = new java.util.ArrayList<>();
+        events.add(new works.weave.socks.orders.values.TrackingEvent(TRACKING_PENDING, date));
+        Date confirmed = confirmedAtOrInferred();
+        if (confirmed != null) {
+            events.add(new works.weave.socks.orders.values.TrackingEvent(TRACKING_CONFIRMED, confirmed));
+        }
+        if (shipment != null) {
+            // Orders from before shipments were held were shipped as they were placed.
+            events.add(new works.weave.socks.orders.values.TrackingEvent(TRACKING_SHIPPED,
+                    shipmentRequestedAt != null ? shipmentRequestedAt : date));
+        }
+        if (deliveredAt != null) {
+            events.add(new works.weave.socks.orders.values.TrackingEvent(TRACKING_DELIVERED, deliveredAt));
+        }
+        if (STATUS_CANCELLED.equals(getStatus())) {
+            events.add(new works.weave.socks.orders.values.TrackingEvent(TRACKING_CANCELLED, cancelledAt));
+        }
+        return events;
+    }
+
+    /** Units of each sock held by return requests (not rejected or cancelled), by sock id. */
+    private java.util.Map<String, Integer> returnUnits;
+
+    /** Units of each sock whose refund (and points) were worked out, by sock id. */
+    private java.util.Map<String, Integer> refundedUnits;
+
+    /** Return requests already counted in refundedUnits (so a retry never counts one twice). */
+    private List<String> pricedReturns;
+
+    /** Return requests not rejected or cancelled. */
+    private int activeReturns;
+
+    /** Paid back for returned items so far, in the order's currency. */
+    private double returnRefunded;
+
+    /** The status of this order's latest return request, if any. */
+    private String returnStatus;
+
+    /** When a return request of this order last changed. */
+    @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = ISO, timezone = "UTC")
+    private Date returnsUpdatedAt;
+
+    /** Set on a replacement order: the order whose items it replaces. */
+    private String replacementFor;
+
+    /** Set on a replacement order: the return request it was sent for. */
+    @org.springframework.data.mongodb.core.index.Indexed(sparse = true)
+    private String replacementForReturn;
+
+    /**
+     * Set on a replacement order: its return request and attempt (rp-<id>-<n>), unique, so at most one replacement
+     * order is ever created per attempt.
+     */
+    @org.springframework.data.mongodb.core.index.Indexed(unique = true, sparse = true)
+    private String replacementKey;
+
+    public String getReplacementKey() {
+        return replacementKey;
+    }
+
+    public void setReplacementKey(String replacementKey) {
+        this.replacementKey = replacementKey;
+    }
+
+    public java.util.Map<String, Integer> getReturnUnits() {
+        return returnUnits;
+    }
+
+    public void setReturnUnits(java.util.Map<String, Integer> returnUnits) {
+        this.returnUnits = returnUnits;
+    }
+
+    public java.util.Map<String, Integer> getRefundedUnits() {
+        return refundedUnits;
+    }
+
+    public void setRefundedUnits(java.util.Map<String, Integer> refundedUnits) {
+        this.refundedUnits = refundedUnits;
+    }
+
+    public List<String> getPricedReturns() {
+        return pricedReturns;
+    }
+
+    public void setPricedReturns(List<String> pricedReturns) {
+        this.pricedReturns = pricedReturns;
+    }
+
+    public int getActiveReturns() {
+        return activeReturns;
+    }
+
+    public void setActiveReturns(int activeReturns) {
+        this.activeReturns = activeReturns;
+    }
+
+    public double getReturnRefunded() {
+        return returnRefunded;
+    }
+
+    public void setReturnRefunded(double returnRefunded) {
+        this.returnRefunded = returnRefunded;
+    }
+
+    public String getReturnStatus() {
+        return returnStatus;
+    }
+
+    public void setReturnStatus(String returnStatus) {
+        this.returnStatus = returnStatus;
+    }
+
+    public Date getReturnsUpdatedAt() {
+        return returnsUpdatedAt;
+    }
+
+    public void setReturnsUpdatedAt(Date returnsUpdatedAt) {
+        this.returnsUpdatedAt = returnsUpdatedAt;
+    }
+
+    public String getReplacementFor() {
+        return replacementFor;
+    }
+
+    public void setReplacementFor(String replacementFor) {
+        this.replacementFor = replacementFor;
+    }
+
+    public String getReplacementForReturn() {
+        return replacementForReturn;
+    }
+
+    public void setReplacementForReturn(String replacementForReturn) {
+        this.replacementForReturn = replacementForReturn;
+    }
+
+    /** Every unit of the order was returned and refunded. */
+    private boolean fullyReturned;
+
+    /** The order's shipping was paid back with a return (claimed once). */
+    private boolean shippingRefundedByReturns;
+
+    /** The order's coupon was given back with a return (claimed once). */
+    private boolean couponReturned;
+
+    /** The Premium discount on returned units (no longer counted as saved). */
+    private double returnedMemberDiscount;
+
+    public boolean isFullyReturned() {
+        return fullyReturned;
+    }
+
+    public void setFullyReturned(boolean fullyReturned) {
+        this.fullyReturned = fullyReturned;
+    }
+
+    public boolean isShippingRefundedByReturns() {
+        return shippingRefundedByReturns;
+    }
+
+    public void setShippingRefundedByReturns(boolean shippingRefundedByReturns) {
+        this.shippingRefundedByReturns = shippingRefundedByReturns;
+    }
+
+    public boolean isCouponReturned() {
+        return couponReturned;
+    }
+
+    public void setCouponReturned(boolean couponReturned) {
+        this.couponReturned = couponReturned;
+    }
+
+    public double getReturnedMemberDiscount() {
+        return returnedMemberDiscount;
+    }
+
+    public void setReturnedMemberDiscount(double returnedMemberDiscount) {
+        this.returnedMemberDiscount = returnedMemberDiscount;
+    }
+
+    /** Bought with Buy now (one sock, without the cart) rather than from the basket. False for older orders. */
+    private boolean buyNow;
+
+    public boolean isBuyNow() {
+        return buyNow;
+    }
+
+    public void setBuyNow(boolean buyNow) {
+        this.buyNow = buyNow;
+    }
+
     @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = ISO, timezone = "UTC")
     private Date cancelledAt;
 

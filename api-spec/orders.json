@@ -982,6 +982,13 @@
                         "description": "Administrators only: also cancel an order already sent for shipping"
                     },
                     {
+                        "name": "afterDelivery",
+                        "in": "query",
+                        "required": false,
+                        "type": "boolean",
+                        "description": "Administrators, with force=true: also cancel and fully refund an order already delivered (e.g. once its goods are back); its stock is put back. Without it a delivered order is refused (409)."
+                    },
+                    {
                         "name": "X-Internal-Token",
                         "in": "header",
                         "required": false,
@@ -1646,6 +1653,827 @@
                     }
                 }
             }
+        },
+        "/orders/{id}/delivered": {
+            "post": {
+                "description": "Management (or the carrier's integration): the order was delivered. Records deliveredAt; the customer's tracking shows Delivered. When orders.delivery-simulation-minutes is set, a simulated carrier also marks shipped orders delivered that many minutes after shipping.",
+                "operationId": "/orders/{id}/delivered POST",
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "type": "string",
+                        "x-example": "6b31209c537eb300078ae5fe",
+                        "description": "Order id (24 hex characters)"
+                    },
+                    {
+                        "name": "X-Admin-Token",
+                        "in": "header",
+                        "required": true,
+                        "type": "string",
+                        "description": "Admin token (COUPONS_ADMIN_TOKEN)"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "The order",
+                        "schema": {
+                            "$ref": "#/definitions/Order"
+                        }
+                    },
+                    "400": {
+                        "description": "Invalid order id"
+                    },
+                    "403": {
+                        "description": "Missing or wrong X-Admin-Token, or no admin token configured"
+                    },
+                    "404": {
+                        "description": "No such order"
+                    },
+                    "409": {
+                        "description": "Cancelled, not shipped yet (or its shipment awaits confirmation), or already delivered"
+                    }
+                }
+            }
+        },
+        "/in-transit": {
+            "get": {
+                "description": "Management: orders shipped and not yet delivered, oldest shipment first (at most 500). Only ids, the shipment and when it was shipped: no customer, card or address details.",
+                "operationId": "/in-transit GET",
+                "parameters": [
+                    {
+                        "name": "X-Admin-Token",
+                        "in": "header",
+                        "required": true,
+                        "type": "string",
+                        "description": "Admin token (COUPONS_ADMIN_TOKEN)"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Orders on their way",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "id": {
+                                        "type": "string"
+                                    },
+                                    "customerId": {
+                                        "type": "string"
+                                    },
+                                    "shipmentId": {
+                                        "type": "string",
+                                        "x-nullable": true
+                                    },
+                                    "shippedAt": {
+                                        "type": "string",
+                                        "format": "date-time"
+                                    },
+                                    "trackingStatus": {
+                                        "type": "string",
+                                        "enum": [
+                                            "SHIPPED"
+                                        ]
+                                    }
+                                },
+                                "required": [
+                                    "id",
+                                    "customerId",
+                                    "shippedAt",
+                                    "trackingStatus"
+                                ]
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Missing or wrong X-Admin-Token, or no admin token configured"
+                    }
+                }
+            }
+        },
+        "/orders/{id}/returns": {
+            "get": {
+                "description": "The shop, for its customer: whether the order's items can be returned, how many of each, until when (orders.return-window-days after delivery), and its return requests.",
+                "operationId": "/orders/{id}/returns GET",
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "type": "string",
+                        "x-example": "6b31209c537eb300078ae5fe",
+                        "description": "Order id (24 hex characters)"
+                    },
+                    {
+                        "name": "customerId",
+                        "in": "query",
+                        "required": true,
+                        "type": "string",
+                        "x-example": "57a98d98e4b00679b4a830b2",
+                        "description": "The logged-in customer (the order must be theirs)"
+                    },
+                    {
+                        "name": "X-Internal-Token",
+                        "in": "header",
+                        "required": true,
+                        "type": "string",
+                        "description": "Internal token (INTERNAL_API_TOKEN): the shop, for its logged-in customer"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Overview",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "eligible": {
+                                    "type": "boolean"
+                                },
+                                "reason": {
+                                    "type": "string",
+                                    "x-nullable": true
+                                },
+                                "returnableUntil": {
+                                    "type": "integer",
+                                    "x-nullable": true,
+                                    "description": "Epoch milliseconds"
+                                },
+                                "returnable": {
+                                    "type": "object",
+                                    "additionalProperties": {
+                                        "type": "integer"
+                                    }
+                                },
+                                "types": {
+                                    "type": "array",
+                                    "items": {
+                                        "type": "string"
+                                    }
+                                },
+                                "returns": {
+                                    "type": "array",
+                                    "items": {
+                                        "$ref": "#/definitions/ReturnRequest"
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Missing or wrong internal token"
+                    },
+                    "404": {
+                        "description": "No such order for this customer"
+                    }
+                }
+            },
+            "post": {
+                "description": "The shop, for its customer: requests a refund (RETURN) or replacement (REPLACEMENT) of units of a delivered order, within the return window. The units are held atomically: never more than were ordered, across all open requests.",
+                "operationId": "/orders/{id}/returns POST",
+                "consumes": [
+                    "application/json"
+                ],
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "type": "string",
+                        "x-example": "6b31209c537eb300078ae5fe",
+                        "description": "Order id (24 hex characters)"
+                    },
+                    {
+                        "name": "customerId",
+                        "in": "query",
+                        "required": true,
+                        "type": "string",
+                        "x-example": "57a98d98e4b00679b4a830b2",
+                        "description": "The logged-in customer (the order must be theirs)"
+                    },
+                    {
+                        "name": "X-Internal-Token",
+                        "in": "header",
+                        "required": true,
+                        "type": "string",
+                        "description": "Internal token (INTERNAL_API_TOKEN): the shop, for its logged-in customer"
+                    },
+                    {
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "type": {
+                                    "type": "string",
+                                    "enum": [
+                                        "RETURN",
+                                        "REPLACEMENT"
+                                    ]
+                                },
+                                "reason": {
+                                    "type": "string"
+                                },
+                                "comment": {
+                                    "type": "string",
+                                    "description": "Optional, at most 500 characters; required for OTHER"
+                                },
+                                "items": {
+                                    "type": "array",
+                                    "items": {
+                                        "type": "object",
+                                        "properties": {
+                                            "itemId": {
+                                                "type": "string"
+                                            },
+                                            "quantity": {
+                                                "type": "integer",
+                                                "minimum": 0
+                                            }
+                                        }
+                                    }
+                                }
+                            },
+                            "required": [
+                                "type",
+                                "reason",
+                                "items"
+                            ]
+                        }
+                    }
+                ],
+                "responses": {
+                    "201": {
+                        "description": "Requested",
+                        "schema": {
+                            "$ref": "#/definitions/ReturnRequest"
+                        }
+                    },
+                    "400": {
+                        "description": "Invalid type, reason, comment, item or quantity"
+                    },
+                    "403": {
+                        "description": "Missing or wrong internal token"
+                    },
+                    "404": {
+                        "description": "No such order for this customer"
+                    },
+                    "409": {
+                        "description": "Not delivered, outside the return window, cancelled, a free replacement asked to be refunded, or more units than are left to return"
+                    }
+                }
+            }
+        },
+        "/returns/{id}/cancel": {
+            "post": {
+                "description": "The shop, for its customer: withdraws a request not yet received (REQUESTED or APPROVED); its units can be returned again.",
+                "operationId": "/returns/{id}/cancel POST",
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "type": "string",
+                        "x-example": "6b3274d4de1044000621c851",
+                        "description": "Return request id (24 hex characters)"
+                    },
+                    {
+                        "name": "customerId",
+                        "in": "query",
+                        "required": true,
+                        "type": "string",
+                        "x-example": "57a98d98e4b00679b4a830b2",
+                        "description": "The logged-in customer (the order must be theirs)"
+                    },
+                    {
+                        "name": "X-Internal-Token",
+                        "in": "header",
+                        "required": true,
+                        "type": "string",
+                        "description": "Internal token (INTERNAL_API_TOKEN): the shop, for its logged-in customer"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "The request, CANCELLED",
+                        "schema": {
+                            "$ref": "#/definitions/ReturnRequest"
+                        }
+                    },
+                    "403": {
+                        "description": "Missing or wrong token"
+                    },
+                    "404": {
+                        "description": "No such return request"
+                    },
+                    "409": {
+                        "description": "Not possible in its current status (message says why)"
+                    }
+                }
+            }
+        },
+        "/returns": {
+            "get": {
+                "description": "Management: return requests, oldest first (at most 500), optionally with one status.",
+                "operationId": "/returns GET",
+                "parameters": [
+                    {
+                        "name": "status",
+                        "in": "query",
+                        "required": false,
+                        "type": "string",
+                        "description": "e.g. REQUESTED"
+                    },
+                    {
+                        "name": "X-Admin-Token",
+                        "in": "header",
+                        "required": true,
+                        "type": "string",
+                        "description": "Admin token (COUPONS_ADMIN_TOKEN)"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Return requests",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/ReturnRequest"
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "Invalid status"
+                    },
+                    "403": {
+                        "description": "Missing or wrong X-Admin-Token"
+                    }
+                }
+            }
+        },
+        "/returns/{id}/approve": {
+            "post": {
+                "description": "Management: approve a REQUESTED request (the customer is then told where to send the items).",
+                "operationId": "/returns/{id}/approve POST",
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "type": "string",
+                        "x-example": "6b3274d4de1044000621c851",
+                        "description": "Return request id (24 hex characters)"
+                    },
+                    {
+                        "name": "X-Admin-Token",
+                        "in": "header",
+                        "required": true,
+                        "type": "string",
+                        "description": "Admin token (COUPONS_ADMIN_TOKEN)"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "The request",
+                        "schema": {
+                            "$ref": "#/definitions/ReturnRequest"
+                        }
+                    },
+                    "403": {
+                        "description": "Missing or wrong token"
+                    },
+                    "404": {
+                        "description": "No such return request"
+                    },
+                    "409": {
+                        "description": "Not possible in its current status (message says why)"
+                    }
+                }
+            }
+        },
+        "/returns/{id}/reject": {
+            "post": {
+                "description": "Management: reject a REQUESTED or APPROVED request; its units can be returned again.",
+                "operationId": "/returns/{id}/reject POST",
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "type": "string",
+                        "x-example": "6b3274d4de1044000621c851",
+                        "description": "Return request id (24 hex characters)"
+                    },
+                    {
+                        "name": "reason",
+                        "in": "query",
+                        "required": false,
+                        "type": "string",
+                        "description": "Shown to the customer (at most 500 characters)"
+                    },
+                    {
+                        "name": "X-Admin-Token",
+                        "in": "header",
+                        "required": true,
+                        "type": "string",
+                        "description": "Admin token (COUPONS_ADMIN_TOKEN)"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "The request",
+                        "schema": {
+                            "$ref": "#/definitions/ReturnRequest"
+                        }
+                    },
+                    "403": {
+                        "description": "Missing or wrong token"
+                    },
+                    "404": {
+                        "description": "No such return request"
+                    },
+                    "409": {
+                        "description": "Not possible in its current status (message says why)"
+                    }
+                }
+            }
+        },
+        "/returns/{id}/received": {
+            "post": {
+                "description": "Management: the parcel of an APPROVED (or SENT_BACK) request is back. Its socks go back in stock (restock=true, the default) or not (damaged). A RETURN is then refunded (its units' share of what was paid, once, through the payment service under the key return-<id>; loyalty points spent come back and points earned are taken back); a REPLACEMENT is sent as a new order of no charge, or waits (OUT_OF_STOCK).",
+                "operationId": "/returns/{id}/received POST",
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "type": "string",
+                        "x-example": "6b3274d4de1044000621c851",
+                        "description": "Return request id (24 hex characters)"
+                    },
+                    {
+                        "name": "restock",
+                        "in": "query",
+                        "required": false,
+                        "type": "boolean",
+                        "description": "false if the socks cannot be sold again"
+                    },
+                    {
+                        "name": "shopFault",
+                        "in": "query",
+                        "required": false,
+                        "type": "boolean",
+                        "description": "true: the desk confirms the shop's mistake; absent or false: not. Shipping is refunded only when the whole order is back and every return was confirmed as the shop's mistake."
+                    },
+                    {
+                        "name": "X-Admin-Token",
+                        "in": "header",
+                        "required": true,
+                        "type": "string",
+                        "description": "Admin token (COUPONS_ADMIN_TOKEN)"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "The request",
+                        "schema": {
+                            "$ref": "#/definitions/ReturnRequest"
+                        }
+                    },
+                    "403": {
+                        "description": "Missing or wrong token"
+                    },
+                    "404": {
+                        "description": "No such return request"
+                    },
+                    "409": {
+                        "description": "Not possible in its current status (message says why)"
+                    }
+                }
+            }
+        },
+        "/returns/{id}/refund": {
+            "post": {
+                "description": "Management: hand a refund that needs attention back to the payment service.",
+                "operationId": "/returns/{id}/refund POST",
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "type": "string",
+                        "x-example": "6b3274d4de1044000621c851",
+                        "description": "Return request id (24 hex characters)"
+                    },
+                    {
+                        "name": "X-Admin-Token",
+                        "in": "header",
+                        "required": true,
+                        "type": "string",
+                        "description": "Admin token (COUPONS_ADMIN_TOKEN)"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "The request",
+                        "schema": {
+                            "$ref": "#/definitions/ReturnRequest"
+                        }
+                    },
+                    "403": {
+                        "description": "Missing or wrong token"
+                    },
+                    "404": {
+                        "description": "No such return request"
+                    },
+                    "409": {
+                        "description": "Not possible in its current status (message says why)"
+                    }
+                }
+            }
+        },
+        "/returns/{id}/refunded": {
+            "post": {
+                "description": "Management: record a refund that needs attention as paid by hand.",
+                "operationId": "/returns/{id}/refunded POST",
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "type": "string",
+                        "x-example": "6b3274d4de1044000621c851",
+                        "description": "Return request id (24 hex characters)"
+                    },
+                    {
+                        "name": "X-Admin-Token",
+                        "in": "header",
+                        "required": true,
+                        "type": "string",
+                        "description": "Admin token (COUPONS_ADMIN_TOKEN)"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "The request",
+                        "schema": {
+                            "$ref": "#/definitions/ReturnRequest"
+                        }
+                    },
+                    "403": {
+                        "description": "Missing or wrong token"
+                    },
+                    "404": {
+                        "description": "No such return request"
+                    },
+                    "409": {
+                        "description": "Not possible in its current status (message says why)"
+                    }
+                }
+            }
+        },
+        "/returns/{id}/replace": {
+            "post": {
+                "description": "Management: try an OUT_OF_STOCK replacement again.",
+                "operationId": "/returns/{id}/replace POST",
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "type": "string",
+                        "x-example": "6b3274d4de1044000621c851",
+                        "description": "Return request id (24 hex characters)"
+                    },
+                    {
+                        "name": "X-Admin-Token",
+                        "in": "header",
+                        "required": true,
+                        "type": "string",
+                        "description": "Admin token (COUPONS_ADMIN_TOKEN)"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "The request",
+                        "schema": {
+                            "$ref": "#/definitions/ReturnRequest"
+                        }
+                    },
+                    "403": {
+                        "description": "Missing or wrong token"
+                    },
+                    "404": {
+                        "description": "No such return request"
+                    },
+                    "409": {
+                        "description": "Not possible in its current status (message says why)"
+                    }
+                }
+            }
+        },
+        "/returns/{id}/refund-instead": {
+            "post": {
+                "description": "Management: refund an OUT_OF_STOCK replacement instead.",
+                "operationId": "/returns/{id}/refund-instead POST",
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "type": "string",
+                        "x-example": "6b3274d4de1044000621c851",
+                        "description": "Return request id (24 hex characters)"
+                    },
+                    {
+                        "name": "X-Admin-Token",
+                        "in": "header",
+                        "required": true,
+                        "type": "string",
+                        "description": "Admin token (COUPONS_ADMIN_TOKEN)"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "The request",
+                        "schema": {
+                            "$ref": "#/definitions/ReturnRequest"
+                        }
+                    },
+                    "403": {
+                        "description": "Missing or wrong token"
+                    },
+                    "404": {
+                        "description": "No such return request"
+                    },
+                    "409": {
+                        "description": "Not possible in its current status (message says why)"
+                    }
+                }
+            }
+        },
+        "/returns/{id}/restock": {
+            "post": {
+                "description": "Management: try a FAILED (or interrupted, over 5 minutes IN_PROGRESS) restock again after checking catalogue stock, or (done=true) record it as done by hand.",
+                "operationId": "/returns/{id}/restock POST",
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "type": "string",
+                        "x-example": "6b3274d4de1044000621c851",
+                        "description": "Return request id (24 hex characters)"
+                    },
+                    {
+                        "name": "done",
+                        "in": "query",
+                        "required": false,
+                        "type": "boolean",
+                        "description": "Record a failed or interrupted restock as done by hand instead of retrying it"
+                    },
+                    {
+                        "name": "X-Admin-Token",
+                        "in": "header",
+                        "required": true,
+                        "type": "string",
+                        "description": "Admin token (COUPONS_ADMIN_TOKEN)"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "The request",
+                        "schema": {
+                            "$ref": "#/definitions/ReturnRequest"
+                        }
+                    },
+                    "403": {
+                        "description": "Missing or wrong token"
+                    },
+                    "404": {
+                        "description": "No such return request"
+                    },
+                    "409": {
+                        "description": "Not possible in its current status (message says why)"
+                    }
+                }
+            }
+        },
+        "/returns/{id}/sent": {
+            "post": {
+                "description": "The shop, for its customer: the parcel of an APPROVED request is on its way, optionally with the carrier and tracking number (letters, digits, spaces and dashes). The request can then no longer be cancelled.",
+                "operationId": "/returns/{id}/sent POST",
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "type": "string",
+                        "x-example": "6b3274d4de1044000621c851",
+                        "description": "Return request id (24 hex characters)"
+                    },
+                    {
+                        "name": "customerId",
+                        "in": "query",
+                        "required": true,
+                        "type": "string",
+                        "x-example": "57a98d98e4b00679b4a830b2",
+                        "description": "The logged-in customer (the order must be theirs)"
+                    },
+                    {
+                        "name": "body",
+                        "in": "body",
+                        "required": false,
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "carrier": {
+                                    "type": "string"
+                                },
+                                "trackingNumber": {
+                                    "type": "string"
+                                }
+                            }
+                        }
+                    },
+                    {
+                        "name": "X-Internal-Token",
+                        "in": "header",
+                        "required": true,
+                        "type": "string",
+                        "description": "Internal token (INTERNAL_API_TOKEN): the shop, for its logged-in customer"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "The request, SENT_BACK",
+                        "schema": {
+                            "$ref": "#/definitions/ReturnRequest"
+                        }
+                    },
+                    "400": {
+                        "description": "Invalid carrier or tracking number"
+                    },
+                    "403": {
+                        "description": "Missing or wrong internal token"
+                    },
+                    "404": {
+                        "description": "No such request for this customer"
+                    },
+                    "409": {
+                        "description": "Not approved (yet), or already sent back or closed"
+                    }
+                }
+            }
+        },
+        "/returns/{id}/points": {
+            "post": {
+                "description": "Management: loyalty points of a return that were refused (pointsState NEEDS_ATTENTION): try again, or with done=true record them as settled by hand.",
+                "operationId": "/returns/{id}/points POST",
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "type": "string",
+                        "x-example": "6b3274d4de1044000621c851",
+                        "description": "Return request id (24 hex characters)"
+                    },
+                    {
+                        "name": "done",
+                        "in": "query",
+                        "required": false,
+                        "type": "boolean"
+                    },
+                    {
+                        "name": "X-Admin-Token",
+                        "in": "header",
+                        "required": true,
+                        "type": "string",
+                        "description": "Admin token (COUPONS_ADMIN_TOKEN)"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "The request",
+                        "schema": {
+                            "$ref": "#/definitions/ReturnRequest"
+                        }
+                    },
+                    "403": {
+                        "description": "Missing or wrong X-Admin-Token"
+                    },
+                    "404": {
+                        "description": "No such return request"
+                    },
+                    "409": {
+                        "description": "Its points are not awaiting attention"
+                    }
+                }
+            }
         }
     },
     "definitions": {
@@ -1893,6 +2721,10 @@
                     "type": "number",
                     "description": "Standard shipping not charged because of membership; 0 for non-members."
                 },
+                "buyNow": {
+                    "type": "boolean",
+                    "description": "True if bought with Buy now (one sock, without the cart); false for basket orders"
+                },
                 "status": {
                     "type": "string",
                     "enum": [
@@ -1901,6 +2733,65 @@
                         "CANCELLED"
                     ],
                     "description": "PLACED; PAYMENT_UNCONFIRMED (payment sent, outcome unknown: on hold until settled); CANCELLED"
+                },
+                "confirmedAt": {
+                    "type": "string",
+                    "format": "date-time",
+                    "x-nullable": true,
+                    "description": "When the payment was confirmed: at placement, or when an on-hold payment was settled as paid. Absent on orders from before it was recorded."
+                },
+                "deliveredAt": {
+                    "type": "string",
+                    "format": "date-time",
+                    "x-nullable": true,
+                    "description": "When the carrier delivered the order (POST /orders/{id}/delivered)."
+                },
+                "deliveredBy": {
+                    "type": "string",
+                    "enum": [
+                        "admin",
+                        "simulated-carrier"
+                    ],
+                    "x-nullable": true,
+                    "description": "Who reported the delivery: POST /orders/{id}/delivered (admin), or the simulated carrier (orders.delivery-simulation-minutes)."
+                },
+                "trackingStatus": {
+                    "type": "string",
+                    "enum": [
+                        "PENDING",
+                        "CONFIRMED",
+                        "SHIPPED",
+                        "DELIVERED",
+                        "CANCELLED"
+                    ],
+                    "description": "Where the order is, for the customer (derived): PENDING (payment being confirmed), CONFIRMED (paid, waiting to be shipped), SHIPPED (accepted by shipping), DELIVERED, CANCELLED."
+                },
+                "tracking": {
+                    "type": "array",
+                    "description": "The steps the order has reached, oldest first, each with its time. Always starts with PENDING (the order's date); CANCELLED comes last if cancelled.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "status": {
+                                "type": "string",
+                                "enum": [
+                                    "PENDING",
+                                    "CONFIRMED",
+                                    "SHIPPED",
+                                    "DELIVERED",
+                                    "CANCELLED"
+                                ]
+                            },
+                            "at": {
+                                "type": "string",
+                                "format": "date-time",
+                                "x-nullable": true
+                            }
+                        },
+                        "required": [
+                            "status"
+                        ]
+                    }
                 },
                 "cancellableUntil": {
                     "type": "string",
@@ -1994,6 +2885,52 @@
                 "loyaltyEligible": {
                     "type": "boolean",
                     "description": "Placed with the loyalty programme (earns points)"
+                },
+                "returnStatus": {
+                    "type": "string",
+                    "x-nullable": true,
+                    "description": "Status of the order's latest return request"
+                },
+                "returnsUpdatedAt": {
+                    "type": "string",
+                    "format": "date-time",
+                    "x-nullable": true,
+                    "description": "When a return request of the order last changed"
+                },
+                "returnRefunded": {
+                    "type": "number",
+                    "description": "Paid back for returned items so far"
+                },
+                "activeReturns": {
+                    "type": "integer",
+                    "description": "Return requests not rejected or cancelled"
+                },
+                "replacementFor": {
+                    "type": "string",
+                    "x-nullable": true,
+                    "description": "On a free replacement order: the order it replaces items of"
+                },
+                "replacementForReturn": {
+                    "type": "string",
+                    "x-nullable": true,
+                    "description": "On a free replacement order: the return request it was sent for"
+                },
+                "fullyReturned": {
+                    "type": "boolean"
+                },
+                "shippingRefundedByReturns": {
+                    "type": "boolean"
+                },
+                "couponReturned": {
+                    "type": "boolean"
+                },
+                "returnedMemberDiscount": {
+                    "type": "number"
+                },
+                "replacementKey": {
+                    "type": "string",
+                    "x-nullable": true,
+                    "description": "On a free replacement order: its return request and attempt (unique)"
                 }
             },
             "required": [
@@ -2112,7 +3049,27 @@
                 },
                 "items": {
                     "type": "string",
-                    "format": "uri"
+                    "format": "uri",
+                    "description": "The customer's cart (http://carts/carts/{customerId}/items). Exactly one of items and buyNow is given."
+                },
+                "buyNow": {
+                    "type": "object",
+                    "description": "Buy now: one sock bought on its own at today's catalogue price, instead of the cart (which is not read or changed). Exactly one of items and buyNow is given. An unknown sock is refused (406).",
+                    "properties": {
+                        "itemId": {
+                            "type": "string",
+                            "description": "Catalogue sock id"
+                        },
+                        "quantity": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "description": "At most orders.max-quantity-per-item (20)"
+                        }
+                    },
+                    "required": [
+                        "itemId",
+                        "quantity"
+                    ]
                 },
                 "coupon": {
                     "type": "string",
@@ -2142,7 +3099,6 @@
                 "customer",
                 "address",
                 "card",
-                "items",
                 "expectedTotal"
             ]
         },
@@ -2720,6 +3676,266 @@
                 "itemId",
                 "addedAt"
             ]
+        },
+        "ReturnRequest": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "string"
+                },
+                "orderId": {
+                    "type": "string"
+                },
+                "customerId": {
+                    "type": "string"
+                },
+                "type": {
+                    "type": "string",
+                    "enum": [
+                        "RETURN",
+                        "REPLACEMENT"
+                    ]
+                },
+                "reason": {
+                    "type": "string",
+                    "enum": [
+                        "DAMAGED",
+                        "WRONG_ITEM",
+                        "NOT_AS_DESCRIBED",
+                        "DOES_NOT_FIT",
+                        "CHANGED_MIND",
+                        "OTHER"
+                    ]
+                },
+                "comment": {
+                    "type": "string",
+                    "x-nullable": true
+                },
+                "items": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "itemId": {
+                                "type": "string"
+                            },
+                            "quantity": {
+                                "type": "integer"
+                            },
+                            "unitPrice": {
+                                "type": "number"
+                            }
+                        }
+                    }
+                },
+                "status": {
+                    "type": "string",
+                    "enum": [
+                        "REQUESTED",
+                        "APPROVED",
+                        "SENT_BACK",
+                        "REJECTED",
+                        "CANCELLED",
+                        "RECEIVED",
+                        "REFUNDED",
+                        "REPLACED"
+                    ]
+                },
+                "events": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "status": {
+                                "type": "string"
+                            },
+                            "at": {
+                                "type": "string",
+                                "format": "date-time"
+                            }
+                        }
+                    },
+                    "description": "Each status reached, oldest first"
+                },
+                "createdAt": {
+                    "type": "string",
+                    "format": "date-time"
+                },
+                "updatedAt": {
+                    "type": "string",
+                    "format": "date-time"
+                },
+                "rejectReason": {
+                    "type": "string",
+                    "x-nullable": true
+                },
+                "currency": {
+                    "type": "string"
+                },
+                "estimatedRefund": {
+                    "type": "number",
+                    "description": "What a RETURN would refund (its units' share of what was paid for the items; shipping is not refunded)"
+                },
+                "priced": {
+                    "type": "boolean"
+                },
+                "refundAmount": {
+                    "type": "number"
+                },
+                "pointsReturned": {
+                    "type": "integer"
+                },
+                "pointsTakenBack": {
+                    "type": "integer"
+                },
+                "refundState": {
+                    "type": "string",
+                    "enum": [
+                        "PENDING",
+                        "ISSUED",
+                        "NEEDS_ATTENTION",
+                        "NONE"
+                    ],
+                    "x-nullable": true
+                },
+                "refundId": {
+                    "type": "string",
+                    "x-nullable": true
+                },
+                "refundMessage": {
+                    "type": "string",
+                    "x-nullable": true
+                },
+                "refundedAt": {
+                    "type": "string",
+                    "format": "date-time",
+                    "x-nullable": true
+                },
+                "restock": {
+                    "type": "boolean",
+                    "x-nullable": true
+                },
+                "restockState": {
+                    "type": "string",
+                    "enum": [
+                        "IN_PROGRESS",
+                        "DONE",
+                        "SKIPPED",
+                        "FAILED"
+                    ],
+                    "x-nullable": true
+                },
+                "restockMessage": {
+                    "type": "string",
+                    "x-nullable": true
+                },
+                "replacementOrderId": {
+                    "type": "string",
+                    "x-nullable": true
+                },
+                "replacementState": {
+                    "type": "string",
+                    "enum": [
+                        "SENDING",
+                        "SENT",
+                        "OUT_OF_STOCK",
+                        "REPLACEMENT_CANCELLED",
+                        "REFUNDING_INSTEAD",
+                        "REFUNDED_INSTEAD"
+                    ],
+                    "x-nullable": true
+                },
+                "replacementMessage": {
+                    "type": "string",
+                    "x-nullable": true
+                },
+                "active": {
+                    "type": "boolean"
+                },
+                "pointsState": {
+                    "type": "string",
+                    "enum": [
+                        "PENDING",
+                        "DONE",
+                        "NEEDS_ATTENTION"
+                    ],
+                    "x-nullable": true
+                },
+                "pointsMessage": {
+                    "type": "string",
+                    "x-nullable": true
+                },
+                "pointsShortfallDeducted": {
+                    "type": "number",
+                    "description": "Taken off the refund: the value of points the units earned that were already spent"
+                },
+                "returnCarrier": {
+                    "type": "string",
+                    "x-nullable": true
+                },
+                "returnTrackingNumber": {
+                    "type": "string",
+                    "x-nullable": true
+                },
+                "sentBackAt": {
+                    "type": "string",
+                    "format": "date-time",
+                    "x-nullable": true
+                },
+                "replacementAttempt": {
+                    "type": "integer"
+                },
+                "cancelledReplacementOrderId": {
+                    "type": "string",
+                    "x-nullable": true
+                },
+                "shippingRefunded": {
+                    "type": "number"
+                },
+                "couponReturned": {
+                    "type": "string",
+                    "x-nullable": true
+                },
+                "memberDiscountShare": {
+                    "type": "number"
+                },
+                "shopFault": {
+                    "type": "boolean",
+                    "x-nullable": true,
+                    "description": "The desk confirmed the shop's mistake on receipt"
+                },
+                "pricingState": {
+                    "type": "string",
+                    "enum": [
+                        "IN_PROGRESS",
+                        "DONE"
+                    ],
+                    "x-nullable": true
+                },
+                "pricingAt": {
+                    "type": "string",
+                    "format": "date-time",
+                    "x-nullable": true
+                },
+                "amountsStored": {
+                    "type": "boolean"
+                },
+                "restockedItems": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    },
+                    "x-nullable": true,
+                    "description": "Socks already put back in stock"
+                },
+                "replacementClaim": {
+                    "type": "string",
+                    "x-nullable": true
+                },
+                "couponReleased": {
+                    "type": "boolean"
+                }
+            }
         }
     }
 }

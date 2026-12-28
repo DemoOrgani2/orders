@@ -84,10 +84,26 @@ public class OrderCancellationService {
      *              an order not yet sent, atomically with respect to the shipment dispatcher.
      */
     public CustomerOrder cancel(String orderId, String customerId, boolean force, Date now) {
+        return cancel(orderId, customerId, force, false, now);
+    }
+
+    /**
+     * @param afterDelivery administrators only, with force: also cancel (and fully refund) an order already delivered,
+     *                      e.g. once its goods were returned; its stock comes back. Without it a delivered order is
+     *                      refused, so a forced cancellation never refunds goods the customer still has by mistake.
+     */
+    public CustomerOrder cancel(String orderId, String customerId, boolean force, boolean afterDelivery, Date now) {
         if (force && customerId != null) {
             throw new IllegalArgumentException("Only administrators can force a cancellation.");
         }
-        Criteria match = force ? new Criteria().andOperator(order(orderId, null), placed())
+        if (afterDelivery && !force) {
+            throw new IllegalArgumentException("afterDelivery is only for forced cancellations.");
+        }
+        // A delivered order with return requests is refunded through them, never as a whole as well.
+        Criteria noReturns = new Criteria().orOperator(Criteria.where("activeReturns").exists(false),
+                Criteria.where("activeReturns").lte(0));
+        Criteria match = force ? (afterDelivery ? new Criteria().andOperator(order(orderId, null), placed(), noReturns)
+                        : new Criteria().andOperator(order(orderId, null), placed(), Criteria.where("deliveredAt").exists(false)))
                 : new Criteria().andOperator(order(orderId, customerId), placed(), notShipped());
         if (customerId != null) {
             // Customers only within the cancellation window, before the order is on its way. The dispatcher claims
@@ -112,12 +128,19 @@ public class OrderCancellationService {
             throw notChangeable(orderId, customerId, now);
         }
         LOG.info("Cancelled order " + orderId + (customerId == null ? " (admin)" : "") + ", refund due " + cancelled.getRefundDue());
+        if (cancelled.getDeliveredAt() != null) {
+            LOG.warn("Cancelled order " + orderId + " after it was delivered (afterDelivery): refunded in full and its "
+                    + "stock put back.");
+        }
         if (cancelled.getShipment() != null || cancelled.getShipmentRequestedAt() != null) {
             LOG.warn("Cancelled order " + orderId + " had already been sent for shipping"
                     + (cancelled.getShipment() != null ? " (shipment " + cancelled.getShipment().getId() + ")" : "")
                     + ": stop or recover the parcel by hand.");
         }
         giveBack(cancelled);
+        if (returns != null) {
+            returns.replacementCancelled(cancelled, now); // a cancelled replacement re-opens its return
+        }
         return refunds.refundNow(cancelled, now);
     }
 
@@ -132,7 +155,8 @@ public class OrderCancellationService {
         Query query = Query.query(Criteria.where("_id").is(orderId).and("status").is(CustomerOrder.STATUS_PAYMENT_UNCONFIRMED));
         Update update = paid
                 // $max: keeps a later shipAfter, and sets one on orders from before shipments were held.
-                ? new BasicUpdate(new BasicDBObject("$set", new BasicDBObject("status", CustomerOrder.STATUS_PLACED))
+                ? new BasicUpdate(new BasicDBObject("$set", new BasicDBObject("status", CustomerOrder.STATUS_PLACED)
+                        .append("confirmedAt", now))
                         .append("$max", new BasicDBObject("shipAfter", now)))
                 : new Update().set("status", CustomerOrder.STATUS_CANCELLED).set("cancelledAt", now).set("refundDue", 0f);
         CustomerOrder settled = mongo.findAndModify(query, update, FindAndModifyOptions.options().returnNew(true),
@@ -218,6 +242,13 @@ public class OrderCancellationService {
         return mongo.find(query, CustomerOrder.class);
     }
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ReturnService returns;
+
+    void setReturns(ReturnService returns) {
+        this.returns = returns;
+    }
+
     private void giveBack(CustomerOrder order) {
         inventory.release(order.getStockReservation());
         if (order.getCouponCode() != null) {
@@ -238,6 +269,17 @@ public class OrderCancellationService {
         }
         if (order.isCancelled()) {
             return new OrderNotCancellableException("This order has already been cancelled.");
+        }
+        if (order.getDeliveredAt() != null && order.getActiveReturns() > 0) {
+            return new OrderNotCancellableException(customerId == null
+                    ? "This order has return requests: refund its items through them (GET /returns), not by cancelling it."
+                    : "This order has been delivered, so it can no longer be cancelled online. Please contact us.");
+        }
+        if (order.getDeliveredAt() != null) {
+            return new OrderNotCancellableException(customerId == null
+                    ? "This order was delivered. To cancel and fully refund it (e.g. once the goods are back), add "
+                    + "force=true&afterDelivery=true; its stock is then put back."
+                    : "This order has been delivered, so it can no longer be cancelled online. Please contact us.");
         }
         if (order.getShipment() != null || order.getShipmentRequestedAt() != null) {
             return new OrderNotCancellableException(customerId == null
