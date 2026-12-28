@@ -31,7 +31,7 @@ public class CardDataMigration implements ApplicationListener<ApplicationReadyEv
             DBCollection orders = mongo.getCollection("customerOrder");
             DBObject unmasked = new BasicDBObject("$or", java.util.Arrays.asList(
                     new BasicDBObject("card.ccv", new BasicDBObject("$exists", true)),
-                    new BasicDBObject("card.longNum", java.util.regex.Pattern.compile("[0-9]{5}")),
+                    new BasicDBObject("card.longNum", java.util.regex.Pattern.compile("([0-9][^0-9]*){5}")),
                     new BasicDBObject("customer.cards.0", new BasicDBObject("$exists", true))));
             int fixed = 0;
             try (DBCursor cursor = orders.find(unmasked, new BasicDBObject("card.longNum", 1))) {

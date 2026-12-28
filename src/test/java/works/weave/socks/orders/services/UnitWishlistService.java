@@ -64,6 +64,26 @@ public class UnitWishlistService {
             }
 
             @Override
+            protected boolean userServiceHasCustomers() {
+                return userServiceUp;
+            }
+
+            @Override
+            protected Date notFoundSince(String customerId) {
+                return marks.get(customerId);
+            }
+
+            @Override
+            protected void markNotFound(String customerId, Date at) {
+                marks.putIfAbsent(customerId, at);
+            }
+
+            @Override
+            protected void unmark(String customerId) {
+                marks.remove(customerId);
+            }
+
+            @Override
             protected List<String> customersWithWishlists(String after, int limit) {
                 java.util.TreeSet<String> ids = new java.util.TreeSet<>();
                 store.values().forEach(w -> ids.add(w.getCustomerId()));
@@ -77,6 +97,8 @@ public class UnitWishlistService {
     }
 
     private MongoOperations mongo;
+    private boolean userServiceUp = true;
+    private final Map<String, Date> marks = new java.util.HashMap<>();
     /** What the user service would say: true exists, false 404, null could not tell. */
     private final Map<String, Boolean> accounts = new LinkedHashMap<>();
 
@@ -161,7 +183,10 @@ public class UnitWishlistService {
         accounts.put("alice", true);
         accounts.put("gone", false);     // the user service answered 404
         accounts.put("unknown", null);   // the user service could not be asked
-        assertEquals(1, wishlists.pruneDeletedCustomers());
+        assertEquals("first run only notes it", 0, wishlists.pruneDeletedCustomers(now));
+        verify(mongo, never()).remove(argThatCustomer("gone"), eq(WishlistItem.class));
+        assertEquals("too soon", 0, wishlists.pruneDeletedCustomers(new Date(now.getTime() + 3600_000L)));
+        assertEquals(1, wishlists.pruneDeletedCustomers(new Date(now.getTime() + WishlistService.CONFIRM_AFTER_MS)));
         verify(mongo).remove(argThatCustomer("gone"), eq(WishlistItem.class));
         verify(mongo, never()).remove(argThatCustomer("alice"), eq(WishlistItem.class));
         verify(mongo, never()).remove(argThatCustomer("unknown"), eq(WishlistItem.class));
@@ -191,5 +216,44 @@ public class UnitWishlistService {
         assertFalse(WishlistService.isNotFound(500, "{\"error\":\"user not found in cache, retry\"}"));
         assertFalse(WishlistService.isNotFound(503, "{\"error\":\"not found\"}"));
         assertFalse(WishlistService.isNotFound(500, null));
+    }
+
+    @Test
+    public void anAccountThatComesBackIsForgiven() {
+        wishlists.add("bob", "sock-1", 1, now);
+        accounts.put("bob", false);
+        wishlists.pruneDeletedCustomers(now);
+        accounts.put("bob", true); // the user database was being restored
+        wishlists.pruneDeletedCustomers(new Date(now.getTime() + 1000));
+        accounts.put("bob", false);
+        assertEquals(0, wishlists.pruneDeletedCustomers(new Date(now.getTime() + WishlistService.CONFIRM_AFTER_MS + 1000)));
+        assertTrue(store.containsKey("bob:sock-1"));
+    }
+
+    @Test
+    public void anEmptyOrWrongUserDatabaseDeletesNothing() {
+        for (int i = 0; i < 10; i++) {
+            wishlists.add("c" + i, "sock-1", 1, now);
+            accounts.put("c" + i, false);
+        }
+        assertEquals(-1, wishlists.pruneDeletedCustomers(now));
+        assertEquals(-1, wishlists.pruneDeletedCustomers(new Date(now.getTime() + 2 * WishlistService.CONFIRM_AFTER_MS)));
+        assertTrue("nothing even marked", marks.isEmpty());
+        userServiceUp = false;
+        accounts.clear();
+        accounts.put("c0", false);
+        assertEquals(-1, wishlists.pruneDeletedCustomers(now));
+        assertEquals(10, store.size());
+    }
+
+    @Test
+    public void puttingBackRespectsTheLimit() {
+        wishlists.add("alice", "moving", 1, now);
+        WishlistItem taken = wishlists.take("alice", "moving");
+        for (int i = 0; i < WishlistService.MAX_ITEMS; i++) {
+            wishlists.add("alice", "sock-" + i, 1, now); // filled up while the move was in progress
+        }
+        assertFalse(wishlists.putBack(taken));
+        assertEquals(WishlistService.MAX_ITEMS, wishlists.list("alice").size());
     }
 }

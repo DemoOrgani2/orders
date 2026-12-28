@@ -79,9 +79,9 @@ public class WishlistController {
             } catch (java.text.ParseException ignored) {
             }
         }
-        wishlists.putBack(new WishlistItem(customerId, itemId, price instanceof Number ? ((Number) price).doubleValue() : 0, addedAt));
+        boolean restored = wishlists.putBack(new WishlistItem(customerId, itemId, price instanceof Number ? ((Number) price).doubleValue() : 0, addedAt));
         Map<String, Object> out = new LinkedHashMap<>();
-        out.put("restored", true);
+        out.put("restored", restored);
         return out;
     }
 

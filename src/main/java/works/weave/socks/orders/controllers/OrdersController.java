@@ -235,7 +235,7 @@ public class OrdersController {
                     if (nothingToPay) {
                         LOG.info("Order of " + customerId + " fully paid with " + points + " loyalty points: no charge");
                     } else {
-                        LOG.info("Sending payment request: " + paymentRequest);
+                        LOG.info("Sending payment request " + paymentReference + ": " + amount + " " + currency);
                     }
                     Future<PaymentResponse> paymentFuture = nothingToPay ? null : asyncGetService.postPayment(
                             config.getPaymentUri(),

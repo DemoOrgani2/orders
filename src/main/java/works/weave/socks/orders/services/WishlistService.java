@@ -82,13 +82,22 @@ public class WishlistService {
         return mongo.findAndRemove(Query.query(Criteria.where("_id").is(WishlistItem.key(customerId, itemId))), WishlistItem.class);
     }
 
-    /** Puts back a product taken with {@link #take} (the basket refused it), as it was saved. */
-    public void putBack(WishlistItem item) {
+    /**
+     * Puts back a product taken with {@link #take} (the basket refused it), as it was saved, within the limit.
+     *
+     * @return false if the wishlist filled up meanwhile (then it is not put back)
+     */
+    public boolean putBack(WishlistItem item) {
         try {
             mongo.insert(item);
         } catch (DuplicateKeyException e) {
-            // saved again meanwhile: nothing to do
+            return true; // saved again meanwhile
         }
+        if (mongo.count(Query.query(Criteria.where("customerId").is(item.getCustomerId())), WishlistItem.class) > MAX_ITEMS) {
+            mongo.remove(Query.query(Criteria.where("_id").is(item.getId())), WishlistItem.class);
+            return false;
+        }
+        return true;
     }
 
     // ---- Accounts that no longer exist ----
@@ -144,35 +153,98 @@ public class WishlistService {
         return out;
     }
 
+    /** A customer is only deleted after "not found" answers this far apart (two runs of the daily job). */
+    static final long CONFIRM_AFTER_MS = 20L * 60 * 60 * 1000;
+
+    /** True if the user service lists at least one customer (an empty or wrong user database is not trusted). */
+    protected boolean userServiceHasCustomers() {
+        try {
+            org.springframework.http.client.SimpleClientHttpRequestFactory f = new org.springframework.http.client.SimpleClientHttpRequestFactory();
+            f.setConnectTimeout(3000);
+            f.setReadTimeout(10000);
+            String body = new org.springframework.web.client.RestTemplate(f).getForObject(
+                    java.net.URI.create("http://user" + domainSuffix() + "/customers"), String.class);
+            return body != null && body.contains("\"id\"");
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    // When each customer was first answered "not found" (collection wishlistPruneMarks).
+    protected Date notFoundSince(String customerId) {
+        com.mongodb.DBObject mark = mongo.getCollection("wishlistPruneMarks").findOne(new com.mongodb.BasicDBObject("_id", customerId));
+        return mark == null ? null : (Date) mark.get("since");
+    }
+
+    protected void markNotFound(String customerId, Date now) {
+        mongo.getCollection("wishlistPruneMarks").update(new com.mongodb.BasicDBObject("_id", customerId),
+                new com.mongodb.BasicDBObject("$setOnInsert", new com.mongodb.BasicDBObject("since", now)), true, false);
+    }
+
+    protected void unmark(String customerId) {
+        mongo.getCollection("wishlistPruneMarks").remove(new com.mongodb.BasicDBObject("_id", customerId));
+    }
+
     /**
-     * Deletes the wishlists of customers whose account no longer exists: only when the user service says so
-     * ({@link #isNotFound}), never when it cannot be asked or answers anything else.
+     * Deletes the wishlists of customers whose account no longer exists. Only on the user service's own answer that
+     * the customer does not exist ({@link #isNotFound}), given on two runs at least {@link #CONFIRM_AFTER_MS} apart;
+     * never when it cannot be asked or answers anything else. A run is abandoned, deleting and marking nothing, if
+     * the user service lists no customers or says "not found" for more than a tenth of them (more than 5): that
+     * looks like an empty or wrong user database, not deleted accounts.
      *
-     * @return how many customers' wishlists were deleted
+     * @return how many customers' wishlists were deleted, or -1 if the run was abandoned
      */
-    public int pruneDeletedCustomers() {
-        int pruned = 0;
+    public int pruneDeletedCustomers(Date now) {
+        if (!userServiceHasCustomers()) {
+            return -1;
+        }
+        List<String> notFound = new java.util.ArrayList<>();
+        List<String> found = new java.util.ArrayList<>();
+        int checked = 0;
         String after = null;
         while (true) {
             List<String> page = customersWithWishlists(after, 500);
             for (String customerId : page) {
-                if (Boolean.FALSE.equals(customerExists(customerId))) {
-                    mongo.remove(Query.query(Criteria.where("customerId").is(customerId)), WishlistItem.class);
-                    pruned++;
+                Boolean exists = customerExists(customerId);
+                if (exists != null) {
+                    checked++;
+                    (exists ? found : notFound).add(customerId);
                 }
             }
             if (page.size() < 500) {
-                return pruned;
+                break;
             }
             after = page.get(page.size() - 1);
         }
+        if (notFound.size() > 5 && notFound.size() * 10 > checked) {
+            return -1;
+        }
+        for (String customerId : found) {
+            if (notFoundSince(customerId) != null) {
+                unmark(customerId);
+            }
+        }
+        int pruned = 0;
+        for (String customerId : notFound) {
+            Date since = notFoundSince(customerId);
+            if (since == null) {
+                markNotFound(customerId, now);
+            } else if (now.getTime() - since.getTime() >= CONFIRM_AFTER_MS) {
+                mongo.remove(Query.query(Criteria.where("customerId").is(customerId)), WishlistItem.class);
+                unmark(customerId);
+                pruned++;
+            }
+        }
+        return pruned;
     }
 
     @org.springframework.scheduling.annotation.Scheduled(fixedDelayString = "${wishlist.prune-ms:86400000}", initialDelay = 300_000L)
     public void pruneJob() {
         try {
-            int n = pruneDeletedCustomers();
-            if (n > 0) {
+            int n = pruneDeletedCustomers(new Date());
+            if (n < 0) {
+                org.slf4j.LoggerFactory.getLogger(getClass()).warn("Wishlist clean-up skipped: the user service lists no customers or says too many do not exist");
+            } else if (n > 0) {
                 org.slf4j.LoggerFactory.getLogger(getClass()).info("Wishlist: deleted the wishlists of " + n + " customers whose account no longer exists");
             }
         } catch (RuntimeException e) {

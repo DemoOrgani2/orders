@@ -31,9 +31,8 @@ public class Card {
     public String toString() {
         return "Card{" +
                 "id=" + id +
-                ", longNum='" + longNum + '\'' +
+                ", longNum='" + mask(longNum) + '\'' +   // never the full number or the CVV, even in logs
                 ", expires='" + expires + '\'' +
-                ", ccv='" + ccv + '\'' +
                 '}';
     }
 

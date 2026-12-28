@@ -66,4 +66,23 @@ public class UnitReadOnlyOrdersFilter {
         assertEquals(400, status("DELETE", "/orders/" + ID + ";jsessionid=1"));
         assertEquals(400, status("GET", "/orders/%3B"));
     }
+
+    @Test
+    public void dotSegmentsCannotDodgeTheTokenCheck() throws Exception {
+        for (String uri : new String[]{"/./orders", "/x/../orders", "/%2e/orders", "/%2E%2E/orders", "/orders/.",
+                "/./orders/search/customerId", "/orders/" + ID + "/..", "/.%2e/orders"}) {
+            assertEquals(uri, 400, status("GET", uri, null, null));
+        }
+        assertEquals(403, status("GET", "/Orders", null, null));
+        assertEquals(403, status("GET", "/orders.json", null, null));
+    }
+
+    @Test
+    public void theResolvedPathIsCheckedToo() throws Exception {
+        MockHttpServletRequest request = new MockHttpServletRequest("GET", "/something-else");
+        request.setServletPath("/orders");
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        new ReadOnlyOrdersFilter(tokens).doFilter(request, response, new MockFilterChain());
+        assertEquals(403, response.getStatus());
+    }
 }

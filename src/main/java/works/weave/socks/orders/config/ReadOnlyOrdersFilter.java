@@ -39,6 +39,24 @@ public class ReadOnlyOrdersFilter extends OncePerRequestFilter {
 
     private static final Pattern CANCEL = Pattern.compile("^/orders/[a-f0-9]{24}/(cancel|payment|refunded|refund|shipment)$");
 
+    private static boolean isOrders(String path) {
+        String p = path.toLowerCase(java.util.Locale.ROOT);
+        return p.equals("/orders") || p.startsWith("/orders/") || p.startsWith("/orders.");
+    }
+
+    /** "/./" or "/../" (or a path ending "/." or "/.."): resolved by the container before routing, so refused. */
+    static boolean hasDotSegment(String raw) {
+        String path = raw;
+        int q = path.indexOf('?');
+        if (q >= 0) path = path.substring(0, q);
+        for (String segment : path.split("/", -1)) {
+            if (segment.equals(".") || segment.equals("..")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
             throws ServletException, IOException {
@@ -47,15 +65,18 @@ public class ReadOnlyOrdersFilter extends OncePerRequestFilter {
         // same handler as "/orders/<id>" while not matching the checks below. No endpoint here needs such URLs.
         String lower = raw.toLowerCase(java.util.Locale.ROOT);
         if (raw.contains(";") || raw.contains("//") || lower.contains("%2f") || lower.contains("%5c")
-                || lower.contains("%3b") || raw.contains("\\")) {
+                || lower.contains("%3b") || raw.contains("\\") || lower.contains("%2e") || hasDotSegment(raw)) {
             response.setStatus(HttpServletResponse.SC_BAD_REQUEST);
             response.setContentType("application/json");
             response.getWriter().write("{\"message\":\"Invalid path.\"}");
             return;
         }
         String path = PATHS.getPathWithinApplication(request);
+        // The path as the servlet container resolved it (what Spring routes on), checked as well.
+        String resolved = (request.getServletPath() == null ? "" : request.getServletPath())
+                + (request.getPathInfo() == null ? "" : request.getPathInfo());
         String method = request.getMethod();
-        boolean orders = path.equals("/orders") || path.startsWith("/orders/");
+        boolean orders = isOrders(path) || isOrders(resolved);
         boolean write = "PUT".equals(method) || "PATCH".equals(method) || "DELETE".equals(method)
                 || ("POST".equals(method) && !path.equals("/orders") && !CANCEL.matcher(path).matches());
         // Reading orders (Spring Data REST: /orders, /orders/{id}, /orders/search/...) shows customers' names,

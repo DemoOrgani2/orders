@@ -17,4 +17,21 @@ public class UnitCardMasking {
         assertEquals("12", Card.mask("12"));
         assertNull(Card.masked(null));
     }
+
+    @Test
+    public void aCardNeverPrintsItsNumberOrSecurityCode() {
+        String printed = new Card("c1", "5544154011345918", "08/19", "958").toString();
+        org.junit.Assert.assertFalse(printed, printed.contains("5544154011345918") || printed.contains("958"));
+        org.junit.Assert.assertTrue(printed, printed.contains("************5918"));
+    }
+
+    @Test
+    public void theMigrationFindsFormattedNumbersButNotMaskedOnes() {
+        java.util.regex.Pattern unmasked = java.util.regex.Pattern.compile("([0-9][^0-9]*){5}");
+        org.junit.Assert.assertTrue(unmasked.matcher("4111 1111 1111 1111").find());
+        org.junit.Assert.assertTrue(unmasked.matcher("4111-1111-1111-1111").find());
+        org.junit.Assert.assertTrue(unmasked.matcher("5544154011345918").find());
+        org.junit.Assert.assertFalse(unmasked.matcher("************5918").find());
+        org.junit.Assert.assertFalse(unmasked.matcher(Card.mask("4111 1111 1111 1111")).find());
+    }
 }
