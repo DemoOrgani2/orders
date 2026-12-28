@@ -12,8 +12,17 @@ public class OrdersConfigurationProperties {
         return new ServiceUri(new Hostname("payment"), new Domain(domain), "/paymentAuth").toUri();
     }
 
+    public URI getPaymentRefundUri() {
+        return new ServiceUri(new Hostname("payment"), new Domain(domain), "/paymentRefund").toUri();
+    }
+
     public URI getShippingUri() {
         return new ServiceUri(new Hostname("shipping"), new Domain(domain), "/shipping").toUri();
+    }
+
+    /** Base address of the catalogue service, which holds stock levels. */
+    public URI getCatalogueUri(String path) {
+        return new ServiceUri(new Hostname("catalogue"), new Domain(domain), path).toUri();
     }
 
     public void setDomain(String domain) {

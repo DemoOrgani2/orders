@@ -1,5 +1,7 @@
 package works.weave.socks.orders.values;
 
+import java.math.BigDecimal;
+
 import works.weave.socks.orders.entities.Address;
 import works.weave.socks.orders.entities.Card;
 import works.weave.socks.orders.entities.Customer;
@@ -8,13 +10,18 @@ public class PaymentRequest {
     private Address address;
     private Card card;
     private Customer customer;
-    private float amount;
+    /** Exact: sent as a JSON number with at most 2 decimals, never rounded through a float. */
+    private BigDecimal amount;
+    /** Names the charge so it can be refunded later; null for charges that are never refunded (membership fees). */
+    private String reference;
+    /** Currency of amount (ISO 4217); payment treats a missing one as USD. */
+    private String currency;
 
     // For jackson
     public PaymentRequest() {
     }
 
-    public PaymentRequest(Address address, Card card, Customer customer, float amount) {
+    public PaymentRequest(Address address, Card card, Customer customer, BigDecimal amount) {
         this.address = address;
         this.customer = customer;
         this.card = card;
@@ -54,11 +61,27 @@ public class PaymentRequest {
         this.customer = customer;
     }
 
-    public float getAmount() {
+    public BigDecimal getAmount() {
         return amount;
     }
 
-    public void setAmount(float amount) {
+    public void setAmount(BigDecimal amount) {
         this.amount = amount;
+    }
+
+    public String getReference() {
+        return reference;
+    }
+
+    public void setReference(String reference) {
+        this.reference = reference;
+    }
+
+    public String getCurrency() {
+        return currency;
+    }
+
+    public void setCurrency(String currency) {
+        this.currency = currency;
     }
 }

@@ -13,9 +13,9 @@ public class Item {
     @NotNull(message = "Item Id must not be null")
     private String itemId;
     private int quantity;
-    private float unitPrice;
+    private double unitPrice;
 
-    public Item(String id, String itemId, int quantity, float unitPrice) {
+    public Item(String id, String itemId, int quantity, double unitPrice) {
         this.id = id;
         this.itemId = itemId;
         this.quantity = quantity;
@@ -96,11 +96,11 @@ public class Item {
         this.quantity = quantity;
     }
 
-    public float getUnitPrice() {
+    public double getUnitPrice() {
         return unitPrice;
     }
 
-    public void setUnitPrice(float unitPrice) {
+    public void setUnitPrice(double unitPrice) {
         this.unitPrice = unitPrice;
     }
 }

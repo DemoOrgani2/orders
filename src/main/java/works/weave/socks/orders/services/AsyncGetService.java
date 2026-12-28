@@ -81,6 +81,19 @@ public class AsyncGetService {
         return new AsyncResult<>(body);
     }
 
+    /** Charges through the payment service, sending the token it requires (header X-Payment-Token). */
+    @Async
+    public <T, B> Future<T> postPayment(URI uri, B body, ParameterizedTypeReference<T> returnType) {
+        RequestEntity<B> request = RequestEntity.post(uri).contentType(MediaType.APPLICATION_JSON).accept(MediaType
+                .APPLICATION_JSON).header("X-Payment-Token", paymentToken).body(body);
+        T responseBody = restProxyTemplate.getRestTemplate().exchange(request, returnType).getBody();
+        LOG.debug("Received: " + responseBody);
+        return new AsyncResult<>(responseBody);
+    }
+
+    @org.springframework.beans.factory.annotation.Value("${payment.auth-token:}")
+    private String paymentToken;
+
     @Async
     public <T, B> Future<T> postResource(URI uri, B body, ParameterizedTypeReference<T> returnType) {
         RequestEntity<B> request = RequestEntity.post(uri).contentType(MediaType.APPLICATION_JSON).accept(MediaType
