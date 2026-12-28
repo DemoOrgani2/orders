@@ -364,10 +364,9 @@ public class MembershipService {
         BigDecimal saved = BigDecimal.ZERO.setScale(2);
         int memberOrders = 0;
         for (CustomerOrder order : orders.findAll()) {
-            if (order.isMember()) {
+            if (order.isMember() && !order.isCancelled()) {
                 memberOrders++;
-                saved = saved.add(CouponService.money(order.getMemberDiscount()))
-                        .add(CouponService.money(order.getShippingWaived()));
+                saved = saved.add(savingsInBase(order));
             }
         }
         Map<String, Object> report = new LinkedHashMap<>();
@@ -378,13 +377,24 @@ public class MembershipService {
         report.put("ended", ended);
         report.put("endedAfterFailedRenewal", renewalFailed);
         report.put("paymentsToConfirm", uncertain);
+        report.put("currency", "USD"); // fees and savings: savings in other currencies converted at each order's rate
         report.put("feesCollected", fees);
         report.put("memberOrders", memberOrders);
         report.put("memberSavings", saved);
         return report;
     }
 
-    /** Total saved through membership (member discount plus shipping waived) over all of a customer's orders. */
+    /**
+     * What an order saved through membership (member discount plus shipping waived), in USD: orders in another
+     * currency are converted back at the rate they were priced at. Fees and savings are kept in USD, the currency
+     * the fee is charged in, so they can be added up across orders in different currencies.
+     */
+    static BigDecimal savingsInBase(CustomerOrder order) {
+        BigDecimal saved = CouponService.money(order.getMemberDiscount()).add(CouponService.money(order.getShippingWaived()));
+        return CurrencyService.BASE.equals(order.getCurrency()) ? saved : CurrencyService.toBase(saved, order.getExchangeRate());
+    }
+
+    /** Total saved through membership (member discount plus shipping waived) over all of a customer's orders, in USD. */
     public Savings savings(String customerId) {
         checkId(customerId);
         BigDecimal total = BigDecimal.ZERO.setScale(2);
@@ -392,10 +402,9 @@ public class MembershipService {
         List<CustomerOrder> customerOrders = orders.findByCustomerId(customerId);
         if (customerOrders != null) {
             for (CustomerOrder order : customerOrders) {
-                if (order.isMember()) {
+                if (order.isMember() && !order.isCancelled()) {
                     memberOrders++;
-                    total = total.add(CouponService.money(order.getMemberDiscount()))
-                            .add(CouponService.money(order.getShippingWaived()));
+                    total = total.add(savingsInBase(order));
                 }
             }
         }

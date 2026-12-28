@@ -8,6 +8,7 @@ import works.weave.socks.orders.config.ApiTokens;
 import works.weave.socks.orders.entities.Coupon;
 import works.weave.socks.orders.repositories.CouponRepository;
 import works.weave.socks.orders.services.CouponService;
+import works.weave.socks.orders.services.CurrencyService;
 import works.weave.socks.orders.services.MembershipService;
 import works.weave.socks.orders.values.AppliedDiscount;
 
@@ -39,6 +40,9 @@ public class CouponsController {
     @Autowired
     private ApiTokens tokens;
 
+    @Autowired
+    private CurrencyService currencies;
+
     @RequestMapping(method = RequestMethod.GET, produces = MediaType.APPLICATION_JSON_VALUE)
     public List<Coupon> list(@RequestHeader(value = ApiTokens.LEGACY_ADMIN_HEADER, required = false) String token,
                              @RequestHeader(value = ApiTokens.ADMIN_HEADER, required = false) String adminToken) {
@@ -64,7 +68,10 @@ public class CouponsController {
             produces = MediaType.APPLICATION_JSON_VALUE)
     public Map<String, Object> validate(@PathVariable("code") String code,
                                         @RequestParam("subtotal") BigDecimal subtotal,
-                                        @RequestParam(value = "customerId", required = false) String customerId) {
+                                        @RequestParam(value = "customerId", required = false) String customerId,
+                                        @RequestParam(value = "currency", required = false) String currency) {
+        // subtotal is in this currency: the item prices converted one by one, as checkout does.
+        String ccy = currencies.code(currency);
         if (subtotal.signum() < 0) {
             throw new CouponService.InvalidCouponDefinitionException("Subtotal cannot be negative.");
         }
@@ -76,9 +83,10 @@ public class CouponsController {
         BigDecimal memberDiscount = membershipService.isMemberForPreview(customerId, new Date())
                 ? MembershipService.memberDiscount(itemsSubtotal) : BigDecimal.ZERO.setScale(2);
         body.put("memberDiscount", memberDiscount);
+        body.put("currency", ccy);
         try {
             AppliedDiscount applied = couponService.apply(code, itemsSubtotal, itemsSubtotal.subtract(memberDiscount),
-                    customerId, new Date());
+                    customerId, new Date(), base -> currencies.convert(base, ccy));
             body.put("valid", true);
             body.put("type", applied.getType());
             body.put("value", applied.getValue());

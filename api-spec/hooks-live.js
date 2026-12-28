@@ -3,8 +3,11 @@
 //
 // Nothing is deleted. Writes are limited to: new test coupons (DREDD<timestamp><n>, one use each) and a complimentary
 // membership for the test customer in the spec's x-example (granted, then revoked). No card is charged.
-// Skipped: POST /orders (needs the user, cart and payment mocks of the upstream test setup) and
-// POST /memberships/{id}/payment (needs a payment of unknown outcome).
+// Skipped: POST /orders (needs the user, cart and payment mocks of the upstream test setup),
+// POST /memberships/{id}/payment (needs a payment of unknown outcome), and the inventory writes that would change
+// real orders, refunds, shipments or stock (POST /orders/{id}/cancel, /payment, /refunded, /refund, /shipment,
+// PUT /stock/{id}, POST /stock/{id}/adjust; covered by the unit tests and coupons/inventory-browser-check.js).
+// GET /refunds, /unconfirmed-payments, /unconfirmed-shipments and /stock are checked.
 //
 //   COUPONS_ADMIN_TOKEN=... INTERNAL_API_TOKEN=... dredd api-spec/orders.json http://<orders> \
 //       --hookfiles=api-spec/hooks-live.js
@@ -67,6 +70,20 @@ hooks.beforeEach((t, done) => {
             t.request.headers['Content-Type'] = 'application/json';
             t.request.body = '{}';
         }
+    }
+    // Changing rates or a customer's saved currency would change what real shoppers see: covered by unit tests and the
+    // live checks instead.
+    if (r === 'PUT /currencies' || /^PUT \/preferences\//.test(r)) {
+        t.skip = true;
+    }
+    if (/^GET \/preferences\//.test(r)) {
+        t.request.headers['X-Internal-Token'] = INTERNAL;
+    }
+    if (/^POST \/orders\/[^/]+\/(cancel|payment|refunded|refund|shipment)$/.test(r) || /^(PUT|POST) \/stock\//.test(r)) {
+        t.skip = true;
+    }
+    if (r === 'GET /refunds' || r === 'GET /unconfirmed-payments' || r === 'GET /unconfirmed-shipments' || r === 'GET /stock') {
+        t.request.headers['X-Admin-Token'] = ADMIN;
     }
     if (r === 'GET /memberships' || r === 'GET /memberships/report' || /\/(grant|revoke)$/.test(r)) {
         t.request.headers['X-Admin-Token'] = ADMIN;

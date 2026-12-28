@@ -9,6 +9,10 @@ public class PaymentRequest {
     private Card card;
     private Customer customer;
     private float amount;
+    /** Names the charge so it can be refunded later; null for charges that are never refunded (membership fees). */
+    private String reference;
+    /** Currency of amount (ISO 4217); payment treats a missing one as USD. */
+    private String currency;
 
     // For jackson
     public PaymentRequest() {
@@ -60,5 +64,21 @@ public class PaymentRequest {
 
     public void setAmount(float amount) {
         this.amount = amount;
+    }
+
+    public String getReference() {
+        return reference;
+    }
+
+    public void setReference(String reference) {
+        this.reference = reference;
+    }
+
+    public String getCurrency() {
+        return currency;
+    }
+
+    public void setCurrency(String currency) {
+        this.currency = currency;
     }
 }

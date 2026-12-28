@@ -10,24 +10,44 @@ import javax.servlet.ServletException;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 import java.io.IOException;
+import java.util.regex.Pattern;
 
 /**
- * Orders can only be created (POST /orders, priced by OrdersController) and read. Spring Data REST would otherwise
+ * Orders can only be created (POST /orders, priced by OrdersController), read, and cancelled
+ * (POST /orders/{id}/cancel), settled, refunded or have their shipment settled by an administrator
+ * (POST /orders/{id}/payment, /orders/{id}/refunded, /orders/{id}/refund, /orders/{id}/shipment):
+ * OrderCancellationController, which changes only status, refund and shipment fields. Spring Data REST would otherwise
  * accept PUT, PATCH and DELETE on /orders/{id}, rewriting recorded totals and member savings; it also parses the
  * body before checking the method, so its error replies leaked internal details. Refused here, before any of that.
+ * Checked on the decoded path; URLs with ";", "//" or encoded slashes, which Spring would route to the same handlers
+ * under another spelling, are refused outright.
  */
 @Component
 @Order(Ordered.HIGHEST_PRECEDENCE)
 public class ReadOnlyOrdersFilter extends OncePerRequestFilter {
+    private static final org.springframework.web.util.UrlPathHelper PATHS = new org.springframework.web.util.UrlPathHelper();
+
+    private static final Pattern CANCEL = Pattern.compile("^/orders/[a-f0-9]{24}/(cancel|payment|refunded|refund|shipment)$");
 
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
             throws ServletException, IOException {
-        String path = request.getRequestURI();
+        String raw = request.getRequestURI();
+        // Spring strips ";..." parameters and collapses "//" before routing, so "/orders;x/<id>" would reach the
+        // same handler as "/orders/<id>" while not matching the checks below. No endpoint here needs such URLs.
+        String lower = raw.toLowerCase(java.util.Locale.ROOT);
+        if (raw.contains(";") || raw.contains("//") || lower.contains("%2f") || lower.contains("%5c")
+                || lower.contains("%3b") || raw.contains("\\")) {
+            response.setStatus(HttpServletResponse.SC_BAD_REQUEST);
+            response.setContentType("application/json");
+            response.getWriter().write("{\"message\":\"Invalid path.\"}");
+            return;
+        }
+        String path = PATHS.getPathWithinApplication(request);
         String method = request.getMethod();
         boolean orders = path.equals("/orders") || path.startsWith("/orders/");
         boolean write = "PUT".equals(method) || "PATCH".equals(method) || "DELETE".equals(method)
-                || ("POST".equals(method) && !path.equals("/orders"));
+                || ("POST".equals(method) && !path.equals("/orders") && !CANCEL.matcher(path).matches());
         if (orders && write) {
             response.setStatus(HttpServletResponse.SC_METHOD_NOT_ALLOWED);
             response.setHeader("Allow", path.equals("/orders") ? "GET, HEAD, OPTIONS, POST" : "GET, HEAD, OPTIONS");

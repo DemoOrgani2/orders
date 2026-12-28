@@ -52,6 +52,7 @@ public class PaymentServiceCharger implements MembershipCharger {
                     card.get(timeout, TimeUnit.SECONDS).getContent(),
                     customer.get(timeout, TimeUnit.SECONDS).getContent(),
                     amount.floatValue());
+            request.setCurrency("USD"); // membership fees are priced and charged in USD
         } catch (Exception e) {
             // Nothing was sent to the payment service, so nothing was charged.
             LOG.warn("Membership payment not sent: " + e);

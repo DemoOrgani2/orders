@@ -232,4 +232,42 @@ public class UnitCouponService {
         fail("expected InvalidCouponException");
         return null;
     }
+
+    @Test
+    public void fixedCouponAndItsMinimumAreConvertedToTheOrderCurrency() {
+        stub("SAVE5", DiscountType.FIXED, 5F, 20F, null);
+        java.util.function.UnaryOperator<BigDecimal> toInr = base -> CurrencyService.convert(base, d("83.5"));
+        // Minimum $20 is 1670.00 INR: 1669.99 is short, 1670.00 qualifies; $5 off is 417.50 INR.
+        try {
+            service.apply("SAVE5", d("1669.99"), d("1669.99"), null, now, toInr);
+            fail("expected InvalidCouponException");
+        } catch (CouponService.InvalidCouponException expected) {
+        }
+        AppliedDiscount a = service.apply("SAVE5", d("1670.00"), d("1670.00"), null, now, toInr);
+        assertEquals(d("417.50"), a.getDiscount());
+        assertEquals(d("417.50"), a.getValue());
+    }
+
+    @Test
+    public void percentageCouponIsTheSameInAnyCurrency() {
+        stub("TEN", DiscountType.PERCENTAGE, 10F, 0F, null);
+        AppliedDiscount a = service.apply("TEN", d("30.65"), d("30.65"), null, now, base -> CurrencyService.convert(base, d("0.79")));
+        assertEquals(d("3.07"), a.getDiscount());
+        assertEquals(d("10.00"), a.getValue());
+    }
+
+    @Test
+    public void couponAmountsAreDefinedInUsd() {
+        Coupon euros = new Coupon("EURO5", DiscountType.FIXED, 5F, 0F, null, null);
+        euros.setCurrency("EUR");
+        try {
+            service.create(euros);
+            fail("expected InvalidCouponDefinitionException");
+        } catch (CouponService.InvalidCouponDefinitionException e) {
+            assertTrue(e.getMessage(), e.getMessage().contains("USD"));
+        }
+        Coupon unspecified = new Coupon("USD5", DiscountType.FIXED, 5F, 0F, null, null);
+        unspecified.setCurrency(null);
+        assertEquals("USD", service.create(unspecified).getCurrency());
+    }
 }

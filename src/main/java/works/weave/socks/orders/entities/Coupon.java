@@ -46,6 +46,12 @@ public class Coupon {
 
     private String description;
 
+    /**
+     * Currency of value (for FIXED coupons) and minOrderValue: always USD, the catalogue's currency. An order in
+     * another currency converts them at its rate.
+     */
+    private String currency = "USD";
+
     public Coupon() {
     }
 
@@ -167,5 +173,13 @@ public class Coupon {
 
     public void setRedemptions(int redemptions) {
         this.redemptions = redemptions;
+    }
+
+    public String getCurrency() {
+        return currency == null ? "USD" : currency;
+    }
+
+    public void setCurrency(String currency) {
+        this.currency = currency;
     }
 }

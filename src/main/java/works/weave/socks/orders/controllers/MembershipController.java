@@ -50,6 +50,8 @@ public class MembershipController {
         body.put("discountPercent", MembershipService.DISCOUNT_PERCENT);
         body.put("freeShipping", true);
         body.put("standardShipping", MembershipService.STANDARD_SHIPPING);
+        // The fee, fees paid, savings and standard shipping are in US dollars (shipping is converted for each order).
+        body.put("currency", "USD");
         return body;
     }
 

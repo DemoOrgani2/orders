@@ -11,18 +11,25 @@ import org.springframework.hateoas.mvc.TypeReferences;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.client.HttpStatusCodeException;
+import org.springframework.web.client.ResourceAccessException;
 import works.weave.socks.orders.config.OrdersConfigurationProperties;
+import works.weave.socks.orders.entities.Membership;
 import works.weave.socks.orders.entities.*;
 import works.weave.socks.orders.repositories.CustomerOrderRepository;
 import works.weave.socks.orders.resources.NewOrderResource;
 import works.weave.socks.orders.services.AsyncGetService;
 import works.weave.socks.orders.services.CouponService;
+import works.weave.socks.orders.services.CurrencyService;
+import works.weave.socks.orders.services.InventoryService;
 import works.weave.socks.orders.services.MembershipService;
 import works.weave.socks.orders.values.AppliedDiscount;
 import works.weave.socks.orders.values.PaymentRequest;
 import works.weave.socks.orders.values.PaymentResponse;
 
 import java.io.IOException;
+import java.net.ConnectException;
+import java.net.UnknownHostException;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.Calendar;
@@ -55,8 +62,20 @@ public class OrdersController {
     @Autowired
     private MembershipService membershipService;
 
+    @Autowired
+    private InventoryService inventoryService;
+
+    @Autowired
+    private CurrencyService currencyService;
+
     @Value(value = "${http.timeout:5}")
     private long timeout;
+
+    @Value(value = "${orders.max-quantity-per-item:20}")
+    private int maxQuantityPerItem;
+
+    @Value(value = "${orders.cancel-window-minutes:60}")
+    private long cancelWindowMinutes;
 
     @ResponseStatus(HttpStatus.CREATED)
     @RequestMapping(path = "/orders", consumes = MediaType.APPLICATION_JSON_VALUE, method = RequestMethod.POST)
@@ -89,100 +108,176 @@ public class OrdersController {
             if (items == null || items.isEmpty()) {
                 throw new InvalidOrderException("Invalid order request. The cart is empty.");
             }
+            java.util.Map<String, Integer> perItem = new java.util.HashMap<>();
             for (Item i : items) {
                 if (i.getQuantity() <= 0 || i.getUnitPrice() < 0) {
                     throw new InvalidOrderException("Invalid order request. Item quantities must be at least 1.");
                 }
+                if (perItem.merge(i.getItemId(), i.getQuantity(), Integer::sum) > maxQuantityPerItem) {
+                    throw new InvalidOrderException("You can order at most " + maxQuantityPerItem
+                            + " of each sock. Please update your basket.");
+                }
             }
-            BigDecimal subtotal = calculateSubtotal(items);
+            // Priced in the shopper's currency: each catalogue (USD) price is converted once, and everything below
+            // is computed on the converted prices, exactly as the shop's pages do.
+            String currency = currencyService.code(item.currency);
+            java.math.BigDecimal rate = currencyService.rate(currency);
+            java.util.function.UnaryOperator<BigDecimal> fromBase = base -> CurrencyService.convert(base, rate);
+            List<Item> pricedItems = new java.util.ArrayList<>();
+            for (Item i : items) {
+                pricedItems.add(new Item(i.getId(), i.getItemId(), i.getQuantity(),
+                        fromBase.apply(CouponService.money(i.getUnitPrice())).floatValue()));
+            }
+            BigDecimal subtotal = calculateSubtotal(pricedItems);
             String customerId = parseId(customerFuture.get(timeout, TimeUnit.SECONDS).getId().getHref());
-
-            // Premium members: 10% off the items, then free shipping. Decided here, never by the client.
-            // A membership that is due renews now (charging the fee), so the order gets the right price. If the shopper
-            // was shown member prices for a renewal that then did not go through, do not place the order at other prices.
-            Date now = Calendar.getInstance().getTime();
-            boolean renewalWasDue = MembershipService.isRenewalDue(membershipService.find(customerId), now);
-            boolean member = membershipService.isMemberRenewing(customerId, now);
-            if (renewalWasDue && !member) {
-                throw new InvalidOrderException("Your Premium renewal could not be completed, so member prices no "
-                        + "longer apply. Your order was not placed: please check your basket.");
-            }
-            BigDecimal memberDiscount = member ? MembershipService.memberDiscount(subtotal) : BigDecimal.ZERO.setScale(2);
-            BigDecimal shipping = MembershipService.shippingFor(member);
-            BigDecimal afterMemberDiscount = subtotal.subtract(memberDiscount);
-
-            // Check the coupon before taking payment, so a bad code never results in a charge. It stacks on
-            // the member price; its minimum order is checked against the item subtotal.
-            AppliedDiscount appliedDiscount = null;
-            BigDecimal discount = BigDecimal.ZERO.setScale(2);
+            // Turn away a coupon that cannot be used before taking any stock (checked again, with the member price,
+            // below). Orders that fail before payment would otherwise hold stock for nothing.
             if (item.coupon != null && !item.coupon.trim().isEmpty()) {
-                appliedDiscount = couponService.apply(item.coupon, subtotal, afterMemberDiscount, customerId,
-                        Calendar.getInstance().getTime());
-                discount = appliedDiscount.getDiscount();
-                // Use up the coupon atomically before charging; given back below if the order fails.
-                couponService.reserve(appliedDiscount.getCode(), customerId);
-                LOG.info("Applying coupon " + appliedDiscount.getCode() + ": -" + discount);
+                couponService.apply(item.coupon, subtotal, subtotal, customerId, Calendar.getInstance().getTime(), fromBase);
             }
-            boolean completed = false;
+            // Take the stock (all items or none) before charging, so nothing is charged for an order that cannot be
+            // filled. Given back below if the order is not placed.
+            String stockReservation = inventoryService.reserve(items);
+            boolean placed = false;
+            boolean charged = false;
             try {
-                float amount = afterMemberDiscount.subtract(discount).add(shipping).floatValue();
 
-                // Call payment service to make sure they've paid
-                PaymentRequest paymentRequest = new PaymentRequest(
-                        addressFuture.get(timeout, TimeUnit.SECONDS).getContent(),
-                        cardFuture.get(timeout, TimeUnit.SECONDS).getContent(),
-                        customerFuture.get(timeout, TimeUnit.SECONDS).getContent(),
-                        amount);
-                LOG.info("Sending payment request: " + paymentRequest);
-                Future<PaymentResponse> paymentFuture = asyncGetService.postResource(
-                        config.getPaymentUri(),
-                        paymentRequest,
-                        new ParameterizedTypeReference<PaymentResponse>() {
-                        });
-                PaymentResponse paymentResponse = paymentFuture.get(timeout, TimeUnit.SECONDS);
-                LOG.info("Received payment response: " + paymentResponse);
-                if (paymentResponse == null) {
-                    throw new PaymentDeclinedException("Unable to parse authorisation packet");
+                // Premium members: 10% off the items, then free shipping. Decided here, never by the client.
+                // A membership that is due renews with this order (charging the fee), and the basket showed member prices
+                // for it. So first price the order as shown, and refuse it if the shopper saw another total, before
+                // anything is charged (the renewal included). Then renew; if the renewal does not go through, do not
+                // place the order at other prices.
+                Date now = Calendar.getInstance().getTime();
+                Membership membershipBefore = membershipService.find(customerId);
+                boolean renewalWasDue = MembershipService.isRenewalDue(membershipBefore, now);
+                boolean shownAsMember = renewalWasDue || (membershipBefore != null && membershipBefore.isCurrent(now));
+                BigDecimal standardShipping = fromBase.apply(MembershipService.STANDARD_SHIPPING);
+                Pricing quoted = price(item.coupon, subtotal, shownAsMember, standardShipping, customerId, fromBase);
+                checkShownTotal(item.expectedTotal, quoted.total, currency);
+
+                boolean member = membershipService.isMemberRenewing(customerId, now);
+                if (renewalWasDue && !member) {
+                    throw new InvalidOrderException("Your Premium renewal could not be completed, so member prices no "
+                            + "longer apply. Your order was not placed: please check your basket.");
                 }
-                if (!paymentResponse.isAuthorised()) {
-                    throw new PaymentDeclinedException(paymentResponse.getMessage());
-                }
-
-                // Ship
-                Future<Shipment> shipmentFuture = asyncGetService.postResource(config.getShippingUri(), new Shipment
-                        (customerId), new ParameterizedTypeReference<Shipment>() {
-                });
-
-                CustomerOrder order = new CustomerOrder(
-                        null,
-                        customerId,
-                        customerFuture.get(timeout, TimeUnit.SECONDS).getContent(),
-                        addressFuture.get(timeout, TimeUnit.SECONDS).getContent(),
-                        cardFuture.get(timeout, TimeUnit.SECONDS).getContent(),
-                        items,
-                        shipmentFuture.get(timeout, TimeUnit.SECONDS),
-                        Calendar.getInstance().getTime(),
-                        amount);
-                order.setSubtotal(subtotal.floatValue());
-                order.setShipping(shipping.floatValue());
-                order.setDiscount(discount.floatValue());
-                order.setMember(member);
-                order.setMemberDiscount(memberDiscount.floatValue());
-                order.setShippingWaived(member ? MembershipService.STANDARD_SHIPPING.floatValue() : 0f);
+                // Membership changed in between (e.g. ended a moment ago): re-price, and check the shown total again.
+                Pricing pricing = member == shownAsMember ? quoted
+                        : price(item.coupon, subtotal, member, standardShipping, customerId, fromBase);
+                BigDecimal memberDiscount = pricing.memberDiscount;
+                BigDecimal shipping = pricing.shipping;
+                AppliedDiscount appliedDiscount = pricing.coupon;
+                BigDecimal discount = pricing.discount;
                 if (appliedDiscount != null) {
-                    order.setCouponCode(appliedDiscount.getCode());
-                    order.setCouponType(appliedDiscount.getType().name());
-                    order.setCouponValue(appliedDiscount.getValue().floatValue());
+                    // Use up the coupon atomically before charging; given back below if the order fails.
+                    couponService.reserve(appliedDiscount.getCode(), customerId);
+                    LOG.info("Applying coupon " + appliedDiscount.getCode() + ": -" + discount);
                 }
-                LOG.debug("Received data: " + order.toString());
+                boolean completed = false;
+                try {
+                    BigDecimal total = pricing.total;
+                    checkShownTotal(item.expectedTotal, total, currency);
+                    float amount = total.floatValue();
 
-                CustomerOrder savedOrder = customerOrderRepository.save(order);
-                LOG.debug("Saved order: " + savedOrder);
-                completed = true;
-                return savedOrder;
+                    // Call payment service to make sure they've paid
+                    PaymentRequest paymentRequest = new PaymentRequest(
+                            addressFuture.get(timeout, TimeUnit.SECONDS).getContent(),
+                            cardFuture.get(timeout, TimeUnit.SECONDS).getContent(),
+                            customerFuture.get(timeout, TimeUnit.SECONDS).getContent(),
+                            amount);
+                    // Names this charge at the payment service, which refunds only charges it recorded, at most once.
+                    String paymentReference = java.util.UUID.randomUUID().toString();
+                    paymentRequest.setReference(paymentReference);
+                    paymentRequest.setCurrency(currency);
+                    LOG.info("Sending payment request: " + paymentRequest);
+                    Future<PaymentResponse> paymentFuture = asyncGetService.postResource(
+                            config.getPaymentUri(),
+                            paymentRequest,
+                            new ParameterizedTypeReference<PaymentResponse>() {
+                            });
+                    PaymentResponse paymentResponse = null;
+                    boolean paymentUnknown = false;
+                    try {
+                        paymentResponse = paymentFuture.get(timeout, TimeUnit.SECONDS);
+                        LOG.info("Received payment response: " + paymentResponse);
+                    } catch (TimeoutException | ExecutionException e) {
+                        if (e instanceof ExecutionException && paymentNotTaken(e.getCause())) {
+                            LOG.warn("Payment not taken for " + customerId + ": " + e.getCause());
+                            throw new PaymentDeclinedException("The payment could not be completed, so your order was "
+                                    + "not placed and you have not been charged. Please try again.");
+                        }
+                        // Sent, but no answer: the card may have been charged.
+                        LOG.warn("Payment outcome unknown for " + customerId + " (" + amount + "): " + e);
+                        paymentUnknown = true;
+                    }
+                    if (!paymentUnknown) {
+                        if (paymentResponse == null) {
+                            throw new PaymentDeclinedException("Unable to parse authorisation packet");
+                        }
+                        if (!paymentResponse.isAuthorised()) {
+                            throw new PaymentDeclinedException(paymentResponse.getMessage());
+                        }
+                    }
+                    // From here the customer has been (or may have been) charged, so the order must be recorded
+                    // and keeps its stock and coupon even if something below fails.
+                    charged = true;
+
+                    // Not shipped yet: the shipment is held until the customer's cancellation window has closed
+                    // (ShipmentDispatcher sends it then), so an order cancelled in time never reaches shipping.
+                    Shipment shipment = null;
+
+                    CustomerOrder order = new CustomerOrder(
+                            null,
+                            customerId,
+                            customerFuture.get(timeout, TimeUnit.SECONDS).getContent(),
+                            addressFuture.get(timeout, TimeUnit.SECONDS).getContent(),
+                            cardFuture.get(timeout, TimeUnit.SECONDS).getContent(),
+                            pricedItems,
+                            shipment,
+                            Calendar.getInstance().getTime(),
+                            amount);
+                    order.setSubtotal(subtotal.floatValue());
+                    order.setShipping(shipping.floatValue());
+                    order.setDiscount(discount.floatValue());
+                    order.setMember(member);
+                    order.setMemberDiscount(memberDiscount.floatValue());
+                    order.setShippingWaived(member ? standardShipping.floatValue() : 0f);
+                    order.setCurrency(currency);
+                    order.setExchangeRate(rate.toPlainString());
+                    order.setStatus(paymentUnknown ? CustomerOrder.STATUS_PAYMENT_UNCONFIRMED : CustomerOrder.STATUS_PLACED);
+                    order.setStockReservation(stockReservation);
+                    order.setPaymentReference(paymentReference);
+                    order.setCancellableUntil(new Date(order.getDate().getTime() + cancelWindowMinutes * 60_000L));
+                    order.setShipAfter(order.getCancellableUntil());
+                    if (appliedDiscount != null) {
+                        order.setCouponCode(appliedDiscount.getCode());
+                        order.setCouponType(appliedDiscount.getType().name());
+                        order.setCouponValue(appliedDiscount.getValue().floatValue());
+                    }
+                    LOG.debug("Received data: " + order.toString());
+
+                    CustomerOrder savedOrder = customerOrderRepository.save(order);
+                    LOG.debug("Saved order: " + savedOrder);
+                    completed = true;
+                    placed = true;
+                    if (paymentUnknown) {
+                        throw new PaymentUnconfirmedException("We could not confirm your payment, so order "
+                                + savedOrder.getId() + " is on hold until we have checked it with the payment provider. "
+                                + "Please do not order again: you will see the result in your orders.");
+                    }
+                    return savedOrder;
+                } finally {
+                    if (!completed && appliedDiscount != null && !charged) {
+                        couponService.release(appliedDiscount.getCode(), customerId);
+                    }
+                }
             } finally {
-                if (!completed && appliedDiscount != null) {
-                    couponService.release(appliedDiscount.getCode(), customerId);
+                if (!placed && !charged) {
+                    inventoryService.release(stockReservation);
+                } else if (!placed) {
+                    // Charged, but the order could not be saved: keep the stock for the goods that were paid for.
+                    LOG.error("ORDER NOT SAVED AFTER PAYMENT: customer " + item.customer + ", stock reservation "
+                            + stockReservation + " kept. Record or refund the payment, then release the reservation "
+                            + "on catalogue (POST /stock/reservations/" + stockReservation + "/release) if refunded.");
                 }
             }
         } catch (TimeoutException e) {
@@ -190,6 +285,21 @@ public class OrdersController {
         } catch (InterruptedException | IOException | ExecutionException e) {
             throw new IllegalStateException("Unable to create order due to unspecified IO error.", e);
         }
+    }
+
+    /**
+     * True if the payment request certainly did not take any money: the payment service could not be reached
+     * (connection refused, unknown host) or it answered with an error status. A timeout is not such a case.
+     */
+    static boolean paymentNotTaken(Throwable cause) {
+        if (cause instanceof HttpStatusCodeException) {
+            return true;
+        }
+        if (cause instanceof ResourceAccessException) {
+            Throwable io = cause.getCause();
+            return io instanceof ConnectException || io instanceof UnknownHostException;
+        }
+        return false;
     }
 
     private String parseId(String href) {
@@ -226,9 +336,69 @@ public class OrdersController {
         return subtotal.setScale(2, RoundingMode.HALF_UP);
     }
 
+    /** An order's price: member discount, then the coupon (checked, not used up) on what is left, then shipping. */
+    static final class Pricing {
+        final BigDecimal memberDiscount;
+        final BigDecimal shipping;
+        final AppliedDiscount coupon;
+        final BigDecimal discount;
+        final BigDecimal total;
+
+        Pricing(BigDecimal memberDiscount, BigDecimal shipping, AppliedDiscount coupon, BigDecimal discount, BigDecimal total) {
+            this.memberDiscount = memberDiscount;
+            this.shipping = shipping;
+            this.coupon = coupon;
+            this.discount = discount;
+            this.total = total;
+        }
+    }
+
+    private Pricing price(String coupon, BigDecimal subtotal, boolean member, BigDecimal standardShipping,
+                          String customerId, java.util.function.UnaryOperator<BigDecimal> fromBase) {
+        BigDecimal memberDiscount = member ? MembershipService.memberDiscount(subtotal) : BigDecimal.ZERO.setScale(2);
+        BigDecimal shipping = member ? BigDecimal.ZERO.setScale(2) : standardShipping;
+        BigDecimal afterMemberDiscount = subtotal.subtract(memberDiscount);
+        // The coupon stacks on the member price; its minimum order is checked against the item subtotal. Checked
+        // before taking payment, so a bad code never results in a charge.
+        AppliedDiscount applied = null;
+        BigDecimal discount = BigDecimal.ZERO.setScale(2);
+        if (coupon != null && !coupon.trim().isEmpty()) {
+            applied = couponService.apply(coupon, subtotal, afterMemberDiscount, customerId,
+                    Calendar.getInstance().getTime(), fromBase);
+            discount = applied.getDiscount();
+        }
+        BigDecimal total = afterMemberDiscount.subtract(discount).add(shipping).setScale(2, RoundingMode.HALF_UP);
+        return new Pricing(memberDiscount, shipping, applied, discount, total);
+    }
+
+    /** Refuses the order if the shopper was shown another total (prices, rates, membership or coupon changed). */
+    private void checkShownTotal(BigDecimal expectedTotal, BigDecimal total, String currency) {
+        if (expectedTotal != null && expectedTotal.compareTo(total) != 0) {
+            LOG.info("Order refused: shown " + expectedTotal + " " + currency + ", now " + total);
+            throw new PriceChangedException("Prices have changed since your basket was shown: it now comes to "
+                    + total.toPlainString() + " " + currency + ". Your order was not placed and you have not been "
+                    + "charged. Please check your basket.");
+        }
+    }
+
+    @ResponseStatus(value = HttpStatus.CONFLICT)
+    public static class PriceChangedException extends IllegalStateException {
+        public PriceChangedException(String s) {
+            super(s);
+        }
+    }
+
     @ResponseStatus(value = HttpStatus.NOT_ACCEPTABLE)
     public class PaymentDeclinedException extends IllegalStateException {
         public PaymentDeclinedException(String s) {
+            super(s);
+        }
+    }
+
+    /** The order was recorded, on hold: the payment was sent but its outcome is not known. */
+    @ResponseStatus(value = HttpStatus.SERVICE_UNAVAILABLE)
+    public class PaymentUnconfirmedException extends IllegalStateException {
+        public PaymentUnconfirmedException(String s) {
             super(s);
         }
     }

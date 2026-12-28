@@ -72,6 +72,16 @@ public class CouponService {
      */
     public AppliedDiscount apply(String rawCode, BigDecimal subtotal, BigDecimal discountBase, String customerId,
                                  Date now) {
+        return apply(rawCode, subtotal, discountBase, customerId, now, java.util.function.UnaryOperator.identity());
+    }
+
+    /**
+     * As {@link #apply(String, BigDecimal, BigDecimal, String, Date)} for an order in another currency: subtotal and
+     * discountBase are in that currency, and {@code fromBase} converts the coupon's amounts (its minimum order and a
+     * fixed discount, defined in the base currency) into it. The result's value is then the converted fixed amount.
+     */
+    public AppliedDiscount apply(String rawCode, BigDecimal subtotal, BigDecimal discountBase, String customerId,
+                                 Date now, java.util.function.UnaryOperator<BigDecimal> fromBase) {
         String code = normalise(rawCode);
         if (code.isEmpty()) {
             throw new InvalidCouponException("Coupon code is empty.");
@@ -95,7 +105,7 @@ public class CouponService {
                 throw new InvalidCouponException("You have already used coupon " + code + ".");
             }
         }
-        BigDecimal minimum = money(coupon.getMinOrderValue());
+        BigDecimal minimum = fromBase.apply(money(coupon.getMinOrderValue()));
         if (subtotal.compareTo(minimum) < 0) {
             // Same answer as an unknown code: a specific message here would confirm that the code exists.
             throw notValid(code);
@@ -107,6 +117,7 @@ public class CouponService {
         if (coupon.getType() == DiscountType.PERCENTAGE) {
             discount = base.multiply(value).divide(HUNDRED, 2, RoundingMode.HALF_UP);
         } else {
+            value = fromBase.apply(value);
             discount = value;
         }
         // Never discount more than the items are still worth; shipping is not discounted by coupons.
@@ -181,6 +192,12 @@ public class CouponService {
         if (coupon.getType() == null) {
             throw new InvalidCouponDefinitionException("Coupon type must be FIXED or PERCENTAGE.");
         }
+        // Amounts are defined in USD, like catalogue prices; orders in other currencies convert them.
+        if (coupon.getCurrency() != null && !"USD".equalsIgnoreCase(coupon.getCurrency().trim())) {
+            throw new InvalidCouponDefinitionException("Coupon amounts are in USD (orders in other currencies convert "
+                    + "them at their rate): leave currency out or set it to USD.");
+        }
+        coupon.setCurrency("USD");
         if (!(coupon.getValue() > 0)) {
             throw new InvalidCouponDefinitionException("Coupon value must be greater than 0.");
         }

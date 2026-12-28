@@ -50,6 +50,15 @@
                     },
                     "406": {
                         "description": "Payment declined; empty cart or an item quantity below 1; or the coupon cannot be used (not valid, below its minimum order value, or already used by this customer). 'message' says which."
+                    },
+                    "503": {
+                        "description": "Stock could not be checked (nothing charged), or the payment could not be confirmed: the order is saved as PAYMENT_UNCONFIRMED and held"
+                    },
+                    "409": {
+                        "description": "The total differs from expectedTotal (prices, rates, membership or coupon changed): nothing was charged"
+                    },
+                    "400": {
+                        "description": "Unsupported currency"
                     }
                 }
             },
@@ -66,6 +75,147 @@
                         "schema": {
                             "$ref": "#/definitions/OrdersList"
                         }
+                    }
+                }
+            }
+        },
+        "/currencies": {
+            "get": {
+                "description": "Currencies orders are priced in, with their rates (units per US dollar, as exact strings). Catalogue prices are in USD; a price converts to round_half_up(usd_cents x rate) cents. Public: the shop and the payment service read them.",
+                "operationId": "/currencies GET",
+                "responses": {
+                    "200": {
+                        "description": "Base currency and offered currencies",
+                        "schema": {
+                            "$ref": "#/definitions/Currencies"
+                        }
+                    }
+                }
+            },
+            "put": {
+                "description": "Management: set the rates, e.g. {\"EUR\": \"0.93\", \"GBP\": \"0.79\", \"INR\": \"83.50\"}. A currency left out is no longer offered; USD is always 1. No restart: other orders instances use them within 10 seconds, the shop and payment within a minute. Orders already placed keep their recorded rate.",
+                "operationId": "/currencies PUT",
+                "consumes": [
+                    "application/json"
+                ],
+                "parameters": [
+                    {
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    {
+                        "name": "X-Admin-Token",
+                        "in": "header",
+                        "required": true,
+                        "type": "string",
+                        "description": "Admin token (COUPONS_ADMIN_TOKEN)"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "The rates now in force",
+                        "schema": {
+                            "$ref": "#/definitions/Currencies"
+                        }
+                    },
+                    "400": {
+                        "description": "A bad rate or an unsupported currency"
+                    },
+                    "403": {
+                        "description": "Missing or wrong X-Admin-Token"
+                    }
+                }
+            }
+        },
+        "/preferences/{customerId}": {
+            "get": {
+                "description": "The currency saved with a customer's account (null if never chosen or no longer offered). Front-end only.",
+                "operationId": "/preferences/{customerId} GET",
+                "parameters": [
+                    {
+                        "name": "customerId",
+                        "in": "path",
+                        "required": true,
+                        "type": "string",
+                        "x-example": "57a98d98e4b00679b4a830b2",
+                        "description": "Customer id"
+                    },
+                    {
+                        "name": "X-Internal-Token",
+                        "in": "header",
+                        "required": true,
+                        "type": "string",
+                        "description": "Internal token (INTERNAL_API_TOKEN), sent by the front-end only"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "The preference",
+                        "schema": {
+                            "$ref": "#/definitions/Preference"
+                        }
+                    },
+                    "400": {
+                        "description": "Invalid customer id"
+                    },
+                    "403": {
+                        "description": "Missing or wrong X-Internal-Token"
+                    },
+                    "503": {
+                        "description": "No internal token configured"
+                    }
+                }
+            },
+            "put": {
+                "description": "Saves the currency a customer shops in, so it follows them to other devices. Front-end only.",
+                "operationId": "/preferences/{customerId} PUT",
+                "consumes": [
+                    "application/json"
+                ],
+                "parameters": [
+                    {
+                        "name": "customerId",
+                        "in": "path",
+                        "required": true,
+                        "type": "string",
+                        "x-example": "57a98d98e4b00679b4a830b2",
+                        "description": "Customer id"
+                    },
+                    {
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/Preference"
+                        }
+                    },
+                    {
+                        "name": "X-Internal-Token",
+                        "in": "header",
+                        "required": true,
+                        "type": "string",
+                        "description": "Internal token (INTERNAL_API_TOKEN), sent by the front-end only"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Saved",
+                        "schema": {
+                            "$ref": "#/definitions/Preference"
+                        }
+                    },
+                    "400": {
+                        "description": "Invalid customer id or unsupported currency"
+                    },
+                    "403": {
+                        "description": "Missing or wrong X-Internal-Token"
                     }
                 }
             }
@@ -178,6 +328,14 @@
                         "required": false,
                         "type": "string",
                         "description": "Checks the per-customer limit, and applies the coupon after the member discount if this customer is a Premium member"
+                    },
+                    {
+                        "name": "currency",
+                        "in": "query",
+                        "required": false,
+                        "type": "string",
+                        "x-example": "USD",
+                        "description": "Currency of subtotal (each item price converted with GET /currencies); fixed amounts and minimums are converted to it. USD if absent."
                     }
                 ],
                 "responses": {
@@ -521,6 +679,464 @@
                     }
                 }
             }
+        },
+        "/orders/{id}/cancel": {
+            "post": {
+                "description": "Cancel a placed order: its stock goes back to the catalogue, its coupon redemption is given back, and the amount paid is recorded as refundDue. The front-end for the customer who placed it (X-Internal-Token and customerId, within the cancellation window and before it has been sent for shipping; a cancelled order is never shipped), or an administrator for any placed order not yet sent for shipping (X-Admin-Token; with force=true also one already sent, whose parcel must then be stopped by hand).",
+                "operationId": "/orders/{id}/cancel POST",
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "type": "string",
+                        "x-example": "6b31209c537eb300078ae5fe",
+                        "description": "Order id (24 hex characters)"
+                    },
+                    {
+                        "name": "customerId",
+                        "in": "query",
+                        "required": false,
+                        "type": "string",
+                        "description": "The customer cancelling (with X-Internal-Token)"
+                    },
+                    {
+                        "name": "force",
+                        "in": "query",
+                        "required": false,
+                        "type": "boolean",
+                        "description": "Administrators only: also cancel an order already sent for shipping"
+                    },
+                    {
+                        "name": "X-Internal-Token",
+                        "in": "header",
+                        "required": false,
+                        "type": "string",
+                        "description": "Internal token (INTERNAL_API_TOKEN)"
+                    },
+                    {
+                        "name": "X-Admin-Token",
+                        "in": "header",
+                        "required": false,
+                        "type": "string",
+                        "description": "Admin token (COUPONS_ADMIN_TOKEN)"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "The cancelled order",
+                        "schema": {
+                            "$ref": "#/definitions/Order"
+                        }
+                    },
+                    "403": {
+                        "description": "Missing or wrong token"
+                    },
+                    "404": {
+                        "description": "No such order, or not this customer's"
+                    },
+                    "409": {
+                        "description": "Already cancelled, payment still being checked, too late, or already sent for shipping (administrators: add force=true)"
+                    }
+                }
+            }
+        },
+        "/orders/{id}/payment": {
+            "post": {
+                "description": "Management: settle an order whose payment outcome was unknown (status PAYMENT_UNCONFIRMED). paid=true places it, and it is shipped once its cancellation window has closed; paid=false cancels it, gives back its stock and coupon, with nothing owed.",
+                "operationId": "/orders/{id}/payment POST",
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "type": "string",
+                        "x-example": "6b31209c537eb300078ae5fe",
+                        "description": "Order id (24 hex characters)"
+                    },
+                    {
+                        "name": "paid",
+                        "in": "query",
+                        "required": true,
+                        "type": "boolean",
+                        "x-example": false
+                    },
+                    {
+                        "name": "X-Admin-Token",
+                        "in": "header",
+                        "required": true,
+                        "type": "string",
+                        "description": "Admin token (COUPONS_ADMIN_TOKEN)"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "The settled order",
+                        "schema": {
+                            "$ref": "#/definitions/Order"
+                        }
+                    },
+                    "403": {
+                        "description": "Missing or wrong X-Admin-Token, or no admin token configured"
+                    },
+                    "404": {
+                        "description": "No such order"
+                    },
+                    "409": {
+                        "description": "The order's payment is not awaiting confirmation"
+                    }
+                }
+            }
+        },
+        "/orders/{id}/refunded": {
+            "post": {
+                "description": "Management: record that a refund needing attention (refundState NEEDS_ATTENTION) has been paid back by hand. Refunds being paid automatically (PENDING) are refused, so nothing is paid twice.",
+                "operationId": "/orders/{id}/refunded POST",
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "type": "string",
+                        "x-example": "6b31209c537eb300078ae5fe",
+                        "description": "Order id (24 hex characters)"
+                    },
+                    {
+                        "name": "X-Admin-Token",
+                        "in": "header",
+                        "required": true,
+                        "type": "string",
+                        "description": "Admin token (COUPONS_ADMIN_TOKEN)"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "The order, with refundedAt",
+                        "schema": {
+                            "$ref": "#/definitions/Order"
+                        }
+                    },
+                    "403": {
+                        "description": "Missing or wrong X-Admin-Token, or no admin token configured"
+                    },
+                    "404": {
+                        "description": "No such order"
+                    },
+                    "409": {
+                        "description": "No refund outstanding, or it is being paid through the payment service"
+                    }
+                }
+            }
+        },
+        "/orders/{id}/refund": {
+            "post": {
+                "description": "Management: hand a refund needing attention (refused by the payment service, or from before automatic refunds) to the payment service again, and try it now.",
+                "operationId": "/orders/{id}/refund POST",
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "type": "string",
+                        "x-example": "6b31209c537eb300078ae5fe",
+                        "description": "Order id (24 hex characters)"
+                    },
+                    {
+                        "name": "X-Admin-Token",
+                        "in": "header",
+                        "required": true,
+                        "type": "string",
+                        "description": "Admin token (COUPONS_ADMIN_TOKEN)"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "The order, with refundState ISSUED if it went through, otherwise PENDING or NEEDS_ATTENTION",
+                        "schema": {
+                            "$ref": "#/definitions/Order"
+                        }
+                    },
+                    "403": {
+                        "description": "Missing or wrong X-Admin-Token, or no admin token configured"
+                    },
+                    "404": {
+                        "description": "No such order"
+                    },
+                    "409": {
+                        "description": "No refund needing attention, or the order was charged before charge references existed (pay it by hand)"
+                    }
+                }
+            }
+        },
+        "/refunds": {
+            "get": {
+                "description": "Management: cancelled orders whose refund has not been paid yet, oldest first, each with refundState (PENDING: being refunded automatically; NEEDS_ATTENTION: refused or from before automatic refunds) and refundMessage (why the last attempt failed).",
+                "operationId": "/refunds GET",
+                "parameters": [
+                    {
+                        "name": "X-Admin-Token",
+                        "in": "header",
+                        "required": true,
+                        "type": "string",
+                        "description": "Admin token (COUPONS_ADMIN_TOKEN)"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Orders owed a refund",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/Order"
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Missing or wrong X-Admin-Token, or no admin token configured"
+                    }
+                }
+            }
+        },
+        "/unconfirmed-shipments": {
+            "get": {
+                "description": "Management: orders whose shipment request was not answered, or whose dispatch never finished (shipmentUnconfirmed, claimed over 2 minutes ago), oldest first.",
+                "operationId": "/unconfirmed-shipments GET",
+                "parameters": [
+                    {
+                        "name": "X-Admin-Token",
+                        "in": "header",
+                        "required": true,
+                        "type": "string",
+                        "description": "Admin token (COUPONS_ADMIN_TOKEN)"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Orders awaiting shipment confirmation",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/Order"
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Missing or wrong X-Admin-Token, or no admin token configured"
+                    }
+                }
+            }
+        },
+        "/orders/{id}/shipment": {
+            "post": {
+                "description": "Management: settle a shipment request that was not answered, after checking with shipping.",
+                "operationId": "/orders/{id}/shipment POST",
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "type": "string",
+                        "x-example": "6b31209c537eb300078ae5fe",
+                        "description": "Order id (24 hex characters)"
+                    },
+                    {
+                        "name": "sent",
+                        "in": "query",
+                        "required": true,
+                        "type": "boolean",
+                        "x-example": true,
+                        "description": "true: shipping has the shipment (it is recorded); false: send it again"
+                    },
+                    {
+                        "name": "shipmentId",
+                        "in": "query",
+                        "required": false,
+                        "type": "string",
+                        "description": "Shipping's id for it, if known (letters, digits, dashes; only with sent=true)"
+                    },
+                    {
+                        "name": "X-Admin-Token",
+                        "in": "header",
+                        "required": true,
+                        "type": "string",
+                        "description": "Admin token (COUPONS_ADMIN_TOKEN)"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "The order",
+                        "schema": {
+                            "$ref": "#/definitions/Order"
+                        }
+                    },
+                    "400": {
+                        "description": "Invalid shipmentId"
+                    },
+                    "403": {
+                        "description": "Missing or wrong X-Admin-Token, or no admin token configured"
+                    },
+                    "404": {
+                        "description": "No such order"
+                    },
+                    "409": {
+                        "description": "Its shipment is not awaiting confirmation (or was requested under 2 minutes ago)"
+                    }
+                }
+            }
+        },
+        "/unconfirmed-payments": {
+            "get": {
+                "description": "Management: orders on hold because their payment outcome is unknown, oldest first.",
+                "operationId": "/unconfirmed-payments GET",
+                "parameters": [
+                    {
+                        "name": "X-Admin-Token",
+                        "in": "header",
+                        "required": true,
+                        "type": "string",
+                        "description": "Admin token (COUPONS_ADMIN_TOKEN)"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Orders on hold",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/Order"
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Missing or wrong X-Admin-Token, or no admin token configured"
+                    }
+                }
+            }
+        },
+        "/stock": {
+            "get": {
+                "description": "Management: stock level of every sock (from the catalogue).",
+                "operationId": "/stock GET",
+                "parameters": [
+                    {
+                        "name": "X-Admin-Token",
+                        "in": "header",
+                        "required": true,
+                        "type": "string",
+                        "description": "Admin token (COUPONS_ADMIN_TOKEN)"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Stock levels",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/StockLevel"
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Missing or wrong X-Admin-Token, or no admin token configured"
+                    }
+                }
+            }
+        },
+        "/stock/{id}": {
+            "put": {
+                "description": "Management: set a sock's stock level. Stock held by orders in progress is already out of the level; prefer /adjust while orders may be placed.",
+                "operationId": "/stock/{id} PUT",
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "type": "string",
+                        "x-example": "03fef6ac-1896-4ce8-bd69-b798f85c6e0b",
+                        "description": "Sock id"
+                    },
+                    {
+                        "name": "count",
+                        "in": "query",
+                        "required": true,
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 1000000,
+                        "x-example": 1
+                    },
+                    {
+                        "name": "X-Admin-Token",
+                        "in": "header",
+                        "required": true,
+                        "type": "string",
+                        "description": "Admin token (COUPONS_ADMIN_TOKEN)"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "New level",
+                        "schema": {
+                            "$ref": "#/definitions/StockLevel"
+                        }
+                    },
+                    "403": {
+                        "description": "Missing or wrong X-Admin-Token, or no admin token configured"
+                    },
+                    "404": {
+                        "description": "No such sock"
+                    },
+                    "409": {
+                        "description": "Count out of range"
+                    }
+                }
+            }
+        },
+        "/stock/{id}/adjust": {
+            "post": {
+                "description": "Management: add delta (may be negative) to a sock's stock, atomically; never below 0.",
+                "operationId": "/stock/{id}/adjust POST",
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "type": "string",
+                        "x-example": "03fef6ac-1896-4ce8-bd69-b798f85c6e0b",
+                        "description": "Sock id"
+                    },
+                    {
+                        "name": "delta",
+                        "in": "query",
+                        "required": true,
+                        "type": "integer",
+                        "x-example": 1
+                    },
+                    {
+                        "name": "X-Admin-Token",
+                        "in": "header",
+                        "required": true,
+                        "type": "string",
+                        "description": "Admin token (COUPONS_ADMIN_TOKEN)"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "New level",
+                        "schema": {
+                            "$ref": "#/definitions/StockLevel"
+                        }
+                    },
+                    "403": {
+                        "description": "Missing or wrong X-Admin-Token, or no admin token configured"
+                    },
+                    "404": {
+                        "description": "No such sock"
+                    },
+                    "409": {
+                        "description": "The change would take the level below 0 or above 1000000"
+                    }
+                }
+            }
         }
     },
     "definitions": {
@@ -711,7 +1327,9 @@
                     "required": [
                         "id",
                         "name"
-                    ]
+                    ],
+                    "description": "Set once the order has been sent for shipping, which happens after its cancellation window (shipAfter) has closed. Absent or null until then.",
+                    "x-nullable": true
                 },
                 "date": {
                     "type": "string"
@@ -761,6 +1379,83 @@
                 "shippingWaived": {
                     "type": "number",
                     "description": "Standard shipping not charged because of membership; 0 for non-members."
+                },
+                "status": {
+                    "type": "string",
+                    "enum": [
+                        "PLACED",
+                        "PAYMENT_UNCONFIRMED",
+                        "CANCELLED"
+                    ],
+                    "description": "PLACED; PAYMENT_UNCONFIRMED (payment sent, outcome unknown: on hold until settled); CANCELLED"
+                },
+                "cancellableUntil": {
+                    "type": "string",
+                    "format": "date-time",
+                    "description": "Until when the customer may cancel; null for orders placed before cancellation existed",
+                    "x-nullable": true
+                },
+                "cancelledAt": {
+                    "type": "string",
+                    "format": "date-time",
+                    "x-nullable": true
+                },
+                "refundDue": {
+                    "type": "number",
+                    "description": "Amount owed to the customer for a cancelled order, refunded through the payment service"
+                },
+                "refundedAt": {
+                    "type": "string",
+                    "format": "date-time",
+                    "description": "When refundDue was paid back",
+                    "x-nullable": true
+                },
+                "shipAfter": {
+                    "type": "string",
+                    "format": "date-time",
+                    "description": "When the order may be sent for shipping: the end of the customer's cancellation window. Absent on orders shipped when placed.",
+                    "x-nullable": true
+                },
+                "shipmentRequestedAt": {
+                    "type": "string",
+                    "format": "date-time",
+                    "description": "When the order was handed to the shipping service. From then on the customer can no longer cancel it.",
+                    "x-nullable": true
+                },
+                "refundState": {
+                    "type": "string",
+                    "enum": [
+                        "ISSUED",
+                        "PENDING",
+                        "NEEDS_ATTENTION",
+                        null
+                    ],
+                    "description": "Where the refund stands; absent or null if nothing is owed",
+                    "x-nullable": true
+                },
+                "refundId": {
+                    "type": "string",
+                    "description": "The payment service's id for the refund, once paid",
+                    "x-nullable": true
+                },
+                "shipmentUnconfirmed": {
+                    "type": "boolean",
+                    "description": "The shipment request was sent but not answered: awaiting an administrator"
+                },
+                "currency": {
+                    "type": "string",
+                    "enum": [
+                        "USD",
+                        "EUR",
+                        "GBP",
+                        "INR"
+                    ],
+                    "description": "Currency of every amount of the order (as priced and charged)"
+                },
+                "exchangeRate": {
+                    "type": "string",
+                    "x-nullable": true,
+                    "description": "Units of the currency per US dollar used to price the order; null for orders from before currencies (USD)"
                 }
             },
             "required": [
@@ -770,7 +1465,6 @@
                 "address",
                 "card",
                 "items",
-                "shipment",
                 "date",
                 "total"
             ]
@@ -885,6 +1579,20 @@
                 "coupon": {
                     "type": "string",
                     "description": "Optional coupon code"
+                },
+                "currency": {
+                    "type": "string",
+                    "enum": [
+                        "USD",
+                        "EUR",
+                        "GBP",
+                        "INR"
+                    ],
+                    "description": "Currency to price and charge the order in; USD if absent"
+                },
+                "expectedTotal": {
+                    "type": "number",
+                    "description": "Optional: the total shown to the shopper, in that currency. If the order would cost anything else it is refused (409) before stock is taken or anything is charged."
                 }
             },
             "required": [
@@ -994,6 +1702,13 @@
                 "redemptions": {
                     "type": "integer",
                     "description": "Orders placed with the coupon so far (read-only)"
+                },
+                "currency": {
+                    "type": "string",
+                    "enum": [
+                        "USD"
+                    ],
+                    "description": "Currency of value (FIXED) and minOrderValue: always USD; orders in other currencies convert them"
                 }
             },
             "required": [
@@ -1040,6 +1755,10 @@
                 "memberDiscount": {
                     "type": "number",
                     "description": "Premium member discount for this customer (0 if not a member or no customerId)"
+                },
+                "currency": {
+                    "type": "string",
+                    "description": "Currency of the amounts"
                 }
             },
             "required": [
@@ -1191,6 +1910,13 @@
                     "type": "integer",
                     "x-nullable": true,
                     "description": "When a payment whose outcome is unknown was made (epoch ms); null if none. No charge is made until it is confirmed"
+                },
+                "currency": {
+                    "type": "string",
+                    "enum": [
+                        "USD"
+                    ],
+                    "description": "Fee, fees paid, savings and standard shipping are in USD"
                 }
             },
             "required": [
@@ -1217,6 +1943,13 @@
                 },
                 "standardShipping": {
                     "type": "number"
+                },
+                "currency": {
+                    "type": "string",
+                    "enum": [
+                        "USD"
+                    ],
+                    "description": "Fee, fees paid, savings and standard shipping are in USD"
                 }
             },
             "required": [
@@ -1277,6 +2010,13 @@
                 "paymentsToConfirm": {
                     "type": "integer",
                     "description": "Memberships with a payment waiting for confirmation"
+                },
+                "currency": {
+                    "type": "string",
+                    "enum": [
+                        "USD"
+                    ],
+                    "description": "Fee, fees paid, savings and standard shipping are in USD"
                 }
             },
             "required": [
@@ -1291,6 +2031,65 @@
                 "memberSavings",
                 "paymentsToConfirm"
             ]
+        },
+        "StockLevel": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "count": {
+                    "type": "integer",
+                    "minimum": 0
+                }
+            },
+            "required": [
+                "id",
+                "name",
+                "count"
+            ]
+        },
+        "Currencies": {
+            "type": "object",
+            "properties": {
+                "base": {
+                    "type": "string"
+                },
+                "currencies": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "code": {
+                                "type": "string"
+                            },
+                            "rate": {
+                                "type": "string"
+                            }
+                        },
+                        "required": [
+                            "code",
+                            "rate"
+                        ]
+                    }
+                }
+            },
+            "required": [
+                "base",
+                "currencies"
+            ]
+        },
+        "Preference": {
+            "type": "object",
+            "properties": {
+                "currency": {
+                    "type": "string",
+                    "x-nullable": true
+                }
+            }
         }
     }
 }
