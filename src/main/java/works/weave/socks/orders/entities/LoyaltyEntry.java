@@ -33,6 +33,8 @@ public class LoyaltyEntry {
     /** The order id (earn, reverse), payment reference (redeem, return) or reason (adjust) the entry is for. */
     private String reference;
     private Date at;
+    /** Administrators' internal note on an adjustment; never shown to the customer. */
+    private String note;
 
     public LoyaltyEntry() {
     }
@@ -92,5 +94,13 @@ public class LoyaltyEntry {
 
     public void setAt(Date at) {
         this.at = at;
+    }
+
+    public String getNote() {
+        return note;
+    }
+
+    public void setNote(String note) {
+        this.note = note;
     }
 }

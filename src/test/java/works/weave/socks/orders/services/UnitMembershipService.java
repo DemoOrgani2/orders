@@ -413,7 +413,7 @@ public class UnitMembershipService {
         memberOrder2.setShippingWaived(4.99f);
         CustomerOrder regularOrder = new CustomerOrder();
         regularOrder.setDiscount(5f);
-        when(orders.findByCustomerId(CUSTOMER)).thenReturn(Arrays.asList(memberOrder, regularOrder, memberOrder2));
+        when(orders.findByCustomerIdOrderByDateAsc(CUSTOMER)).thenReturn(Arrays.asList(memberOrder, regularOrder, memberOrder2));
 
         MembershipService.Savings savings = service.savings(CUSTOMER);
         assertEquals(d("22.28"), savings.getTotal());

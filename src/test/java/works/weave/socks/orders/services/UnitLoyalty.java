@@ -33,6 +33,7 @@ public class UnitLoyalty {
     private final Map<String, CustomerOrder> orders = new LinkedHashMap<>();
     private MongoOperations mongo;
     private LoyaltyService loyalty;
+    private final AtomicInteger pagesRead = new AtomicInteger();
 
     @Before
     public void setUp() {
@@ -75,9 +76,9 @@ public class UnitLoyalty {
         // Sums done by MongoDB in production (aggregations) are done over the in-memory ledger here.
         loyalty = new LoyaltyService(mongo) {
             @Override
-            protected int sumOf(String customerId) {
+            protected long sumOf(String customerId) {
                 synchronized (ledger) {
-                    int total = 0;
+                    long total = 0;
                     for (LoyaltyEntry e : ledger.values()) {
                         if (e.getCustomerId().equals(customerId)) {
                             total += e.getPoints();
@@ -88,12 +89,12 @@ public class UnitLoyalty {
             }
 
             @Override
-            protected List<CustomerSummary> summaries() {
+            protected List<CustomerSummary> page(String after, int limit, Date inactiveBefore) {
                 synchronized (ledger) {
-                    Map<String, int[]> sums = new LinkedHashMap<>();
+                    java.util.TreeMap<String, long[]> sums = new java.util.TreeMap<>();
                     Map<String, Date> last = new LinkedHashMap<>();
                     for (LoyaltyEntry e : ledger.values()) {
-                        sums.computeIfAbsent(e.getCustomerId(), k -> new int[1])[0] += e.getPoints();
+                        sums.computeIfAbsent(e.getCustomerId(), k -> new long[1])[0] += e.getPoints();
                         Date l = last.get(e.getCustomerId());
                         if (l == null || e.getAt().after(l)) {
                             last.put(e.getCustomerId(), e.getAt());
@@ -101,8 +102,12 @@ public class UnitLoyalty {
                     }
                     List<CustomerSummary> out = new ArrayList<>();
                     for (String c : sums.keySet()) {
+                        if (after != null && c.compareTo(after) <= 0) continue;
+                        if (inactiveBefore != null && !(sums.get(c)[0] > 0 && last.get(c).before(inactiveBefore))) continue;
+                        if (out.size() == limit) break;
                         out.add(new CustomerSummary(c, sums.get(c)[0], last.get(c)));
                     }
+                    pagesRead.incrementAndGet();
                     return out;
                 }
             }
@@ -158,7 +163,7 @@ public class UnitLoyalty {
         loyalty.awardFor(o, now);
         loyalty.awardFor(o, now);  // dispatcher retried
         loyalty.awardFor(o, now);  // and the sweep found it too
-        assertEquals(22, loyalty.balance("cust"));
+        assertEquals((long) (22), loyalty.balance("cust"));
         assertEquals(1, ledger.size());
         verify(mongo, times(3)).updateFirst(any(Query.class), any(Update.class), eq(CustomerOrder.class));
     }
@@ -171,19 +176,19 @@ public class UnitLoyalty {
         CustomerOrder cancelled = order("c", "USD", "1", 50, 0, 0, 0);
         cancelled.setStatus(CustomerOrder.STATUS_CANCELLED);
         loyalty.awardFor(cancelled, now);
-        assertEquals(0, loyalty.balance("cust"));
+        assertEquals((long) (0), loyalty.balance("cust"));
     }
 
     @Test
     public void pointsCanOnlyBeSpentOnceAndNeverBeyondTheBalance() {
         loyalty.awardFor(order("o1", "USD", "1", 300, 0, 0, 0), now); // 300 points
         assertFalse("more than the balance", loyalty.redeem("cust", "a", 301, now));
-        assertEquals(300, loyalty.balance("cust"));
+        assertEquals((long) (300), loyalty.balance("cust"));
         assertTrue(loyalty.redeem("cust", "a", 200, now));
         assertTrue("the same redemption again changes nothing", loyalty.redeem("cust", "a", 200, now));
-        assertEquals(100, loyalty.balance("cust"));
+        assertEquals((long) (100), loyalty.balance("cust"));
         assertFalse("another 200 is more than is left", loyalty.redeem("cust", "b", 200, now));
-        assertEquals(100, loyalty.balance("cust"));
+        assertEquals((long) (100), loyalty.balance("cust"));
     }
 
     @Test
@@ -213,7 +218,7 @@ public class UnitLoyalty {
         }
         assertTrue("at most one order spends the 100 points", succeeded.get() <= 1);
         assertTrue("never below zero", loyalty.balance("cust") >= 0);
-        assertEquals(100 - 100 * succeeded.get(), loyalty.balance("cust"));
+        assertEquals((long) (100 - 100 * succeeded.get()), loyalty.balance("cust"));
     }
 
     @Test
@@ -223,11 +228,11 @@ public class UnitLoyalty {
         o2.setPointsRedeemed(200);
         assertTrue(loyalty.redeem("cust", o2.getPaymentReference(), 200, now)); // 100 left
         loyalty.awardFor(o2, now); // 48 paid for items: +48 -> 148
-        assertEquals(148, loyalty.balance("cust"));
+        assertEquals((long) (148), loyalty.balance("cust"));
         o2.setStatus(CustomerOrder.STATUS_CANCELLED);
         loyalty.undo(o2, now);
         loyalty.undo(o2, now); // a second cancellation path changes nothing
-        assertEquals(300, loyalty.balance("cust"));
+        assertEquals((long) (300), loyalty.balance("cust"));
     }
 
     @Test
@@ -237,13 +242,13 @@ public class UnitLoyalty {
         cancelledMeanwhile.setStatus(CustomerOrder.STATUS_CANCELLED);
         orders.put("o1", cancelledMeanwhile); // what a re-read finds: cancelled after the snapshot was taken
         loyalty.awardFor(o, now);
-        assertEquals(0, loyalty.balance("cust"));
+        assertEquals((long) (0), loyalty.balance("cust"));
     }
 
     @Test
     public void spentPointsReturnOnlyIfTheyWereSpent() {
         loyalty.returnRedeemed("cust", "never-spent", 500, now);
-        assertEquals(0, loyalty.balance("cust"));
+        assertEquals((long) (0), loyalty.balance("cust"));
     }
 
     @Test
@@ -267,17 +272,21 @@ public class UnitLoyalty {
 
     @Test
     public void adjustmentsApplyOncePerKeyAndCannotGoBelowZeroUnlessForced() {
-        assertEquals(500, loyalty.adjust("cust", 500, "goodwill", "ticket-1", false, now));
-        assertEquals(500, loyalty.adjust("cust", 500, "goodwill", "ticket-1", false, now)); // same key: once
-        assertEquals(300, loyalty.adjust("cust", -200, "correction", "ticket-2", false, now));
+        assertEquals((long) (500), loyalty.adjust("cust", 500, "goodwill", null, "ticket-1", false, now));
+        assertEquals((long) (500), loyalty.adjust("cust", 500, "goodwill", null, "ticket-1", false, now)); // same key: once
+        assertEquals((long) (300), loyalty.adjust("cust", -200, "correction", null, "ticket-2", false, now));
         try {
-            loyalty.adjust("cust", -400, "too much", "ticket-3", false, now);
+            loyalty.adjust("cust", -400, "too much", null, "ticket-3", false, now);
             fail("took away more than the balance");
         } catch (IllegalStateException e) {
-            assertEquals(300, loyalty.balance("cust"));
+            assertEquals((long) (300), loyalty.balance("cust"));
         }
-        assertEquals(-100, loyalty.adjust("cust", -400, "forced", "ticket-4", true, now));
-        assertEquals(-100 + 7, loyalty.adjust("cust", 7, null, null, false, now)); // no key: a new adjustment each time
+        assertEquals((long) (-100), loyalty.adjust("cust", -400, "forced", null, "ticket-4", true, now));
+        try {
+            loyalty.adjust("cust", 7, null, null, null, false, now);
+            fail("an adjustment without a key could apply twice");
+        } catch (IllegalArgumentException expected) {
+        }
     }
 
     @Test
@@ -286,8 +295,8 @@ public class UnitLoyalty {
         ledger.put("earn:old", new LoyaltyEntry("earn:old", "quiet", 120, LoyaltyEntry.EARN, "old", longAgo));
         ledger.put("earn:new", new LoyaltyEntry("earn:new", "active", 80, LoyaltyEntry.EARN, "new", now));
         assertEquals(1, loyalty.expireInactive(now));
-        assertEquals(0, loyalty.balance("quiet"));
-        assertEquals(80, loyalty.balance("active"));
+        assertEquals((long) (0), loyalty.balance("quiet"));
+        assertEquals((long) (80), loyalty.balance("active"));
         assertEquals(0, loyalty.expireInactive(now)); // the same quiet spell never expires twice
         loyalty.setConfig(new works.weave.socks.orders.config.LoyaltyConfig(1, 1, 0));
         ledger.put("earn:old2", new LoyaltyEntry("earn:old2", "quiet2", 50, LoyaltyEntry.EARN, "x", longAgo));
@@ -296,7 +305,7 @@ public class UnitLoyalty {
 
     @Test
     public void aRedemptionThatOnlyMetAnotherInFlightOneIsTriedAgain() throws Exception {
-        loyalty.adjust("cust", 100, "start", "k", false, now);
+        loyalty.adjust("cust", 100, "start", null, "k", false, now);
         // Another order's redemption of the same points is in the ledger for a moment, then taken out (it lost).
         synchronized (ledger) {
             ledger.put("redeem:other", new LoyaltyEntry("redeem:other", "cust", -100, LoyaltyEntry.REDEEM, "other", now));
@@ -313,7 +322,7 @@ public class UnitLoyalty {
         other.start();
         assertTrue("spent after the other one was withdrawn", loyalty.redeem("cust", "mine", 100, now));
         other.join();
-        assertEquals(0, loyalty.balance("cust"));
+        assertEquals((long) (0), loyalty.balance("cust"));
     }
 
     @Test
@@ -326,15 +335,115 @@ public class UnitLoyalty {
 
     @Test
     public void aRedemptionShortOfPointsIsRefusedAfterItsRetries() {
-        loyalty.adjust("cust", 100, "start", "k", false, now);
+        loyalty.adjust("cust", 100, "start", null, "k", false, now);
         synchronized (ledger) { // another order spent 60 a moment ago, for good
             ledger.put("redeem:done", new LoyaltyEntry("redeem:done", "cust", -60, LoyaltyEntry.REDEEM, "done", now));
         }
         long started = System.currentTimeMillis();
         assertFalse(loyalty.redeem("cust", "mine", 100, now));
         assertTrue("gives up after a few short waits", System.currentTimeMillis() - started < 1000);
-        assertEquals(40, loyalty.balance("cust"));
+        assertEquals((long) (40), loyalty.balance("cust"));
         assertFalse("never more than the balance", loyalty.redeem("cust", "mine2", 41, new Date(now.getTime() + 60000)));
         assertTrue(loyalty.redeem("cust", "mine3", 40, new Date(now.getTime() + 60000)));
+    }
+
+    @Test
+    public void expiryNeverTakesMoreThanIsLeftNorFromCustomersStillOrdering() {
+        Date longAgo = new Date(now.getTime() - 800L * 24 * 3600 * 1000);
+        ledger.put("earn:q1", new LoyaltyEntry("earn:q1", "quiet", 500, LoyaltyEntry.EARN, "q1", longAgo));
+        ledger.put("earn:q2", new LoyaltyEntry("earn:q2", "ordering", 300, LoyaltyEntry.EARN, "q2", longAgo));
+        // "ordering" placed an order recently (earning nothing yet): still active.
+        when(mongo.exists(any(Query.class), eq(CustomerOrder.class))).thenAnswer(i ->
+                ((Query) i.getArguments()[0]).getQueryObject().get("customerId").equals("ordering"));
+        // "quiet" spends 450 between the summary being read and the expiry: only what is left (50) expires.
+        LoyaltyService racing = new LoyaltyService(mongo) {
+            @Override
+            protected long sumOf(String customerId) {
+                synchronized (ledger) {
+                    if (customerId.equals("quiet") && !ledger.containsKey("redeem:late")) {
+                        ledger.put("redeem:late", new LoyaltyEntry("redeem:late", "quiet", -450, LoyaltyEntry.REDEEM, "late", longAgo));
+                    }
+                    long t = 0;
+                    for (LoyaltyEntry e : ledger.values()) {
+                        if (e.getCustomerId().equals(customerId)) t += e.getPoints();
+                    }
+                    return t;
+                }
+            }
+
+            @Override
+            protected List<CustomerSummary> page(String after, int limit, Date inactiveBefore) {
+                return after != null ? new ArrayList<>() : java.util.Arrays.asList(
+                        new CustomerSummary("ordering", 300, longAgo), new CustomerSummary("quiet", 500, longAgo));
+            }
+        };
+        racing.setConfig(new works.weave.socks.orders.config.LoyaltyConfig(1, 1, 24));
+        assertEquals(1, racing.expireInactive(now));
+        assertEquals(0L, racing.balance("quiet"));          // 500 - 450 - 50: never below zero
+        assertEquals(300L, racing.balance("ordering"));     // still ordering: kept
+    }
+
+    @Test
+    public void summariesAreReadAPageAtATime() {
+        for (int i = 0; i < LoyaltyService.SUMMARY_PAGE + 5; i++) {
+            String c = String.format("c%05d", i);
+            ledger.put("earn:" + c, new LoyaltyEntry("earn:" + c, c, 1, LoyaltyEntry.EARN, c, now));
+        }
+        pagesRead.set(0);
+        when(mongo.aggregate(any(org.springframework.data.mongodb.core.aggregation.Aggregation.class), eq(LoyaltyEntry.class),
+                eq(com.mongodb.DBObject.class))).thenReturn(new org.springframework.data.mongodb.core.aggregation.AggregationResults<>(
+                new ArrayList<com.mongodb.DBObject>(), new com.mongodb.BasicDBObject())); // by-type totals: not needed here
+        java.util.Map<String, Object> report = loyalty.report();
+        assertEquals((long) (LoyaltyService.SUMMARY_PAGE + 5), report.get("customersWithPoints"));
+        assertEquals(2, pagesRead.get());
+    }
+
+    @Test
+    public void aRefusedRedemptionThatCannotBeRemovedIsGivenBackNotLost() {
+        loyalty.adjust("cust", 50, "start", null, "k", false, now);
+        doThrow(new RuntimeException("db hiccup")).when(mongo).remove(any(Query.class), eq(LoyaltyEntry.class));
+        assertFalse(loyalty.redeem("cust", "ref", 100, now));  // short: refused, entry stuck, points given back
+        assertEquals(50L, loyalty.balance("cust"));
+        assertTrue(ledger.containsKey("return:ref"));
+        assertFalse("not retried with the stuck reference", loyalty.redeem("cust", "ref", 100, now));
+    }
+
+    @Test
+    public void administratorsGiveBackSpentPointsOnce() {
+        loyalty.adjust("cust", 200, "start", null, "k", false, now);
+        assertTrue(loyalty.redeem("cust", "pay-x", 150, now));
+        assertTrue(loyalty.returnSpent("cust", "pay-x", now));
+        assertFalse(loyalty.returnSpent("cust", "pay-x", now));            // once
+        CustomerOrder later = order("ox", "USD", "1", 10, 0, 0, 1.50);
+        later.setPaymentReference("pay-x");
+        later.setPointsRedeemed(150);
+        loyalty.undo(later, now);                                         // a later cancellation adds nothing
+        assertEquals(200L, loyalty.balance("cust"));
+        try {
+            loyalty.returnSpent("someone-else", "pay-x", now);
+            fail("returned another customer's points");
+        } catch (IllegalArgumentException expected) {
+        }
+    }
+
+    @Test
+    public void adjustmentsCannotPushTheBalanceBeyondTheCap() {
+        loyalty.adjust("cust", 10_000_000, "big", null, "k0", false, now);
+        try {
+            for (int i = 1; i <= 200; i++) {
+                loyalty.adjust("cust", 10_000_000, "big", null, "k" + i, false, now);
+            }
+            fail("went past the cap");
+        } catch (IllegalStateException e) {
+            assertTrue(loyalty.balance("cust") <= LoyaltyService.MAX_BALANCE);
+        }
+    }
+
+    @Test
+    public void internalNotesAreKeptApartFromTheReasonTheCustomerSees() {
+        loyalty.adjust("cust", 10, "Sorry for the delay", "ticket 123, courier lost it", "k", false, now);
+        LoyaltyEntry e = ledger.get("adjust:k");
+        assertEquals("Sorry for the delay", e.getReference());
+        assertEquals("ticket 123, courier lost it", e.getNote());
     }
 }

@@ -19,12 +19,22 @@ import java.util.regex.Pattern;
  * OrderCancellationController, which changes only status, refund and shipment fields. Spring Data REST would otherwise
  * accept PUT, PATCH and DELETE on /orders/{id}, rewriting recorded totals and member savings; it also parses the
  * body before checking the method, so its error replies leaked internal details. Refused here, before any of that.
- * Checked on the decoded path; URLs with ";", "//" or encoded slashes, which Spring would route to the same handlers
+ * Reads of orders need the internal or admin token. Checked on the decoded path; URLs with ";", "//" or encoded slashes, which Spring would route to the same handlers
  * under another spelling, are refused outright.
  */
 @Component
 @Order(Ordered.HIGHEST_PRECEDENCE)
 public class ReadOnlyOrdersFilter extends OncePerRequestFilter {
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ApiTokens tokens;
+
+    public ReadOnlyOrdersFilter() {
+    }
+
+    public ReadOnlyOrdersFilter(ApiTokens tokens) {
+        this.tokens = tokens;
+    }
+
     private static final org.springframework.web.util.UrlPathHelper PATHS = new org.springframework.web.util.UrlPathHelper();
 
     private static final Pattern CANCEL = Pattern.compile("^/orders/[a-f0-9]{24}/(cancel|payment|refunded|refund|shipment)$");
@@ -48,6 +58,16 @@ public class ReadOnlyOrdersFilter extends OncePerRequestFilter {
         boolean orders = path.equals("/orders") || path.startsWith("/orders/");
         boolean write = "PUT".equals(method) || "PATCH".equals(method) || "DELETE".equals(method)
                 || ("POST".equals(method) && !path.equals("/orders") && !CANCEL.matcher(path).matches());
+        // Reading orders (Spring Data REST: /orders, /orders/{id}, /orders/search/...) shows customers' names,
+        // addresses and orders: only for the shop (internal token) or an administrator.
+        boolean read = "GET".equals(method) || "HEAD".equals(method);
+        if (orders && read && (tokens == null || !tokens.isAdminOrInternal(request.getHeader(ApiTokens.ADMIN_HEADER),
+                request.getHeader(ApiTokens.INTERNAL_HEADER)))) {
+            response.setStatus(HttpServletResponse.SC_FORBIDDEN);
+            response.setContentType("application/json");
+            response.getWriter().write("{\"message\":\"Missing or wrong token.\"}");
+            return;
+        }
         if (orders && write) {
             response.setStatus(HttpServletResponse.SC_METHOD_NOT_ALLOWED);
             response.setHeader("Allow", path.equals("/orders") ? "GET, HEAD, OPTIONS, POST" : "GET, HEAD, OPTIONS");

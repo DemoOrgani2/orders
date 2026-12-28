@@ -78,13 +78,24 @@
                 "produces": [
                     "application/hal+json;charset=UTF-8"
                 ],
-                "parameters": [],
+                "parameters": [
+                    {
+                        "name": "X-Internal-Token",
+                        "in": "header",
+                        "required": true,
+                        "type": "string",
+                        "description": "Internal token (or X-Admin-Token): orders can only be read by the shop or administrators"
+                    }
+                ],
                 "responses": {
                     "200": {
                         "description": "Returns orders",
                         "schema": {
                             "$ref": "#/definitions/OrdersList"
                         }
+                    },
+                    "403": {
+                        "description": "Missing or wrong token"
                     }
                 }
             }
@@ -330,7 +341,7 @@
         },
         "/loyalty/{customerId}/adjust": {
             "post": {
-                "description": "Management: add (or, negative, take away) points, e.g. goodwill or a correction. \"key\" makes it apply once (the same key again changes nothing). Taking away more than the customer has needs force=true.",
+                "description": "Management: add (or, negative, take away) points, e.g. goodwill or a correction. \"key\" is required and makes it apply once (the same key again changes nothing). \"reason\" is shown to the customer; \"note\" is internal. Taking away more than the customer has needs force=true; a balance may not exceed 1,000,000,000.",
                 "operationId": "/loyalty/{customerId}/adjust POST",
                 "consumes": [
                     "application/json"
@@ -358,10 +369,14 @@
                                 },
                                 "key": {
                                     "type": "string"
+                                },
+                                "note": {
+                                    "type": "string"
                                 }
                             },
                             "required": [
-                                "points"
+                                "points",
+                                "key"
                             ]
                         }
                     },
@@ -393,6 +408,45 @@
                     },
                     "400": {
                         "description": "Bad points or key, or below zero without force"
+                    },
+                    "403": {
+                        "description": "Missing or wrong X-Admin-Token"
+                    }
+                }
+            }
+        },
+        "/loyalty/{customerId}/return": {
+            "post": {
+                "description": "Management: give back the points a customer spent with a charge (paymentReference), e.g. an order charged but not saved and refunded by hand. Writes the same entry a cancellation would, so they come back once.",
+                "operationId": "/loyalty/{customerId}/return POST",
+                "parameters": [
+                    {
+                        "name": "customerId",
+                        "in": "path",
+                        "required": true,
+                        "type": "string",
+                        "x-example": "57a98d98e4b00679b4a830b2"
+                    },
+                    {
+                        "name": "paymentReference",
+                        "in": "query",
+                        "required": true,
+                        "type": "string",
+                        "x-example": "00000000-0000-0000-0000-000000000000"
+                    },
+                    {
+                        "name": "X-Admin-Token",
+                        "in": "header",
+                        "required": true,
+                        "type": "string"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "returned (false: already given back) and the balance"
+                    },
+                    "400": {
+                        "description": "No such redemption by this customer"
                     },
                     "403": {
                         "description": "Missing or wrong X-Admin-Token"
@@ -1357,6 +1411,241 @@
                     }
                 }
             }
+        },
+        "/wishlist/{customerId}": {
+            "get": {
+                "description": "A customer's wishlist, most recently saved first (at most 100 products).",
+                "operationId": "/wishlist/{customerId} GET",
+                "parameters": [
+                    {
+                        "name": "customerId",
+                        "in": "path",
+                        "required": true,
+                        "type": "string",
+                        "x-example": "57a98d98e4b00679b4a830b2"
+                    },
+                    {
+                        "name": "X-Internal-Token",
+                        "in": "header",
+                        "required": true,
+                        "type": "string",
+                        "description": "Internal token: only the shop, for the logged-in customer"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Saved products",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/WishlistItem"
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "Invalid customer id"
+                    },
+                    "403": {
+                        "description": "Missing or wrong X-Internal-Token"
+                    }
+                }
+            }
+        },
+        "/wishlist/{customerId}/{itemId}": {
+            "put": {
+                "description": "Save a product to the customer's wishlist (once: saving it again changes nothing). Body: {\"price\": catalogue price in USD}, to show when it drops.",
+                "operationId": "/wishlist/{customerId}/{itemId} PUT",
+                "consumes": [
+                    "application/json"
+                ],
+                "parameters": [
+                    {
+                        "name": "customerId",
+                        "in": "path",
+                        "required": true,
+                        "type": "string",
+                        "x-example": "57a98d98e4b00679b4a830b2"
+                    },
+                    {
+                        "name": "itemId",
+                        "in": "path",
+                        "required": true,
+                        "type": "string",
+                        "x-example": "3395a43e-2d88-40de-b95f-e00e1502085b"
+                    },
+                    {
+                        "name": "body",
+                        "in": "body",
+                        "required": false,
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "price": {
+                                    "type": "number"
+                                }
+                            }
+                        }
+                    },
+                    {
+                        "name": "X-Internal-Token",
+                        "in": "header",
+                        "required": true,
+                        "type": "string",
+                        "description": "Internal token: only the shop, for the logged-in customer"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "added: false if it was already there",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "added": {
+                                    "type": "boolean"
+                                }
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "Invalid customer or product id"
+                    },
+                    "403": {
+                        "description": "Missing or wrong X-Internal-Token"
+                    },
+                    "409": {
+                        "description": "Wishlist full (100 products)"
+                    }
+                }
+            },
+            "delete": {
+                "description": "Remove a product from the customer's wishlist.",
+                "operationId": "/wishlist/{customerId}/{itemId} DELETE",
+                "parameters": [
+                    {
+                        "name": "customerId",
+                        "in": "path",
+                        "required": true,
+                        "type": "string",
+                        "x-example": "57a98d98e4b00679b4a830b2"
+                    },
+                    {
+                        "name": "itemId",
+                        "in": "path",
+                        "required": true,
+                        "type": "string",
+                        "x-example": "3395a43e-2d88-40de-b95f-e00e1502085b"
+                    },
+                    {
+                        "name": "X-Internal-Token",
+                        "in": "header",
+                        "required": true,
+                        "type": "string",
+                        "description": "Internal token: only the shop, for the logged-in customer"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "removed: false if it was not there",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "removed": {
+                                    "type": "boolean"
+                                }
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "Invalid customer or product id"
+                    },
+                    "403": {
+                        "description": "Missing or wrong X-Internal-Token"
+                    }
+                }
+            }
+        },
+        "/wishlist/{customerId}/{itemId}/take": {
+            "post": {
+                "description": "For moving a product to the basket: takes it off the wishlist atomically. {\"taken\": true, \"item\": {...}} for the one request that got it, {\"taken\": false} otherwise. Put it back with /restore if the basket refuses it.",
+                "operationId": "/wishlist/{customerId}/{itemId}/take POST",
+                "parameters": [
+                    {
+                        "name": "customerId",
+                        "in": "path",
+                        "required": true,
+                        "type": "string",
+                        "x-example": "57a98d98e4b00679b4a830b2"
+                    },
+                    {
+                        "name": "itemId",
+                        "in": "path",
+                        "required": true,
+                        "type": "string",
+                        "x-example": "3395a43e-2d88-40de-b95f-e00e1502085b"
+                    },
+                    {
+                        "name": "X-Internal-Token",
+                        "in": "header",
+                        "required": true,
+                        "type": "string"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Whether this request took it"
+                    },
+                    "403": {
+                        "description": "Missing or wrong X-Internal-Token"
+                    }
+                }
+            }
+        },
+        "/wishlist/{customerId}/{itemId}/restore": {
+            "post": {
+                "description": "Puts back a product taken with /take (the basket refused it), with its original saved price and date. Body: {\"priceWhenAdded\": n, \"addedAt\": \"...\"}.",
+                "operationId": "/wishlist/{customerId}/{itemId}/restore POST",
+                "consumes": [
+                    "application/json"
+                ],
+                "parameters": [
+                    {
+                        "name": "customerId",
+                        "in": "path",
+                        "required": true,
+                        "type": "string",
+                        "x-example": "57a98d98e4b00679b4a830b2"
+                    },
+                    {
+                        "name": "itemId",
+                        "in": "path",
+                        "required": true,
+                        "type": "string",
+                        "x-example": "3395a43e-2d88-40de-b95f-e00e1502085b"
+                    },
+                    {
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "type": "object"
+                        }
+                    },
+                    {
+                        "name": "X-Internal-Token",
+                        "in": "header",
+                        "required": true,
+                        "type": "string"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Restored"
+                    },
+                    "403": {
+                        "description": "Missing or wrong X-Internal-Token"
+                    }
+                }
+            }
         }
     },
     "definitions": {
@@ -1427,20 +1716,22 @@
                                         "type": "string"
                                     },
                                     "longNum": {
-                                        "type": "string"
+                                        "type": "string",
+                                        "description": "Masked: only the last four digits are kept"
                                     },
                                     "expires": {
                                         "type": "string"
                                     },
                                     "ccv": {
-                                        "type": "string"
+                                        "type": "string",
+                                        "x-nullable": true,
+                                        "description": "Never stored: absent on stored orders"
                                     }
                                 },
                                 "required": [
                                     "id",
                                     "longNum",
-                                    "expires",
-                                    "ccv"
+                                    "expires"
                                 ]
                             }
                         }
@@ -1492,20 +1783,22 @@
                             "type": "null"
                         },
                         "longNum": {
-                            "type": "string"
+                            "type": "string",
+                            "description": "Masked: only the last four digits are kept"
                         },
                         "expires": {
                             "type": "string"
                         },
                         "ccv": {
-                            "type": "string"
+                            "type": "string",
+                            "x-nullable": true,
+                            "description": "Never stored: absent on stored orders"
                         }
                     },
                     "required": [
                         "id",
                         "longNum",
-                        "expires",
-                        "ccv"
+                        "expires"
                     ]
                 },
                 "items": {
@@ -2382,6 +2675,10 @@
                             "reason": {
                                 "type": "string",
                                 "description": "For adjustments"
+                            },
+                            "note": {
+                                "type": "string",
+                                "description": "Administrators only: internal note on an adjustment"
                             }
                         }
                     }
@@ -2402,6 +2699,26 @@
             "required": [
                 "balance",
                 "recent"
+            ]
+        },
+        "WishlistItem": {
+            "type": "object",
+            "properties": {
+                "itemId": {
+                    "type": "string"
+                },
+                "priceWhenAdded": {
+                    "type": "number",
+                    "description": "Catalogue price (USD) when saved"
+                },
+                "addedAt": {
+                    "type": "string",
+                    "format": "date-time"
+                }
+            },
+            "required": [
+                "itemId",
+                "addedAt"
             ]
         }
     }

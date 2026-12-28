@@ -14,8 +14,12 @@ import java.util.List;
  */
 @RepositoryRestResource(path = "orders", itemResourceRel = "order")
 public interface CustomerOrderRepository extends MongoRepository<CustomerOrder, String> {
+    /**
+     * A customer's orders, oldest first (GET /orders/search/customerId?custId=). Sorted by the query itself: the
+     * "sort" request parameter is not applied to this method, and MongoDB's natural order changes with the indexes.
+     */
     @RestResource(path = "customerId")
-    List<CustomerOrder> findByCustomerId(@Param("custId") String id);
+    List<CustomerOrder> findByCustomerIdOrderByDateAsc(@Param("custId") String id);
 
     @Override
     @RestResource(exported = false)

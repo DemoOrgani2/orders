@@ -18,8 +18,10 @@ import java.util.regex.Pattern;
  * GET /loyalty/{customerId}: a customer's loyalty points, the points their placed orders will earn once shipped
  * (pending), the programme's rules and their latest movements. For the front-end (header X-Internal-Token, for the
  * logged-in customer; 20 movements) or an administrator (header X-Admin-Token; ?limit= up to 200).
- * Administrators (X-Admin-Token): POST /loyalty/{customerId}/adjust {"points": 500, "reason": "...", "key": "..."}
- * adds or (negative) takes away points, once per key (?force=true to go below zero); GET /loyalty/report.
+ * Administrators (X-Admin-Token): POST /loyalty/{customerId}/adjust {"points": 500, "key": "...", "reason": "shown
+ * to the customer", "note": "internal"} adds or (negative) takes away points, once per key (required; ?force=true to
+ * go below zero); POST /loyalty/{customerId}/return?paymentReference= gives back points spent with a charge, once;
+ * GET /loyalty/report.
  */
 @RestController
 public class LoyaltyController {
@@ -66,7 +68,10 @@ public class LoyaltyController {
                 m.put("orderId", e.getReference()); // payment references stay internal
             }
             if (LoyaltyEntry.ADJUST.equals(e.getType())) {
-                m.put("reason", e.getReference());
+                m.put("reason", e.getReference()); // shown to the customer
+                if (admin) {
+                    m.put("note", e.getNote());   // internal: administrators only
+                }
             }
             recent.add(m);
         }
@@ -89,18 +94,41 @@ public class LoyaltyController {
             throw new InvalidCustomerException("points must be a whole number.");
         }
         String key = body.get("key") instanceof String ? (String) body.get("key") : null;
-        if (key != null && !key.matches("^[A-Za-z0-9:_-]{1,100}$")) {
-            throw new InvalidCustomerException("key must be 1-100 letters, digits, ':', '_' or '-'.");
+        if (key == null || !key.matches("^[A-Za-z0-9:_-]{1,100}$")) {
+            throw new InvalidCustomerException("key is required: 1-100 letters, digits, ':', '_' or '-' (it makes the "
+                    + "adjustment apply once).");
         }
         String reason = body.get("reason") instanceof String ? (String) body.get("reason") : null;
-        int balance;
+        String note = body.get("note") instanceof String ? (String) body.get("note") : null;
+        long balance;
         try {
-            balance = loyalty.adjust(customerId, (Integer) points, reason, key, force, new java.util.Date());
+            balance = loyalty.adjust(customerId, (Integer) points, reason, note, key, force, new java.util.Date());
         } catch (IllegalArgumentException | IllegalStateException e) {
             throw new InvalidCustomerException(e.getMessage());
         }
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("balance", balance);
+        return out;
+    }
+
+    /** POST /loyalty/{customerId}/return?paymentReference=... (administrators): gives back points spent with it, once. */
+    @RequestMapping(path = "/loyalty/{customerId}/return", method = RequestMethod.POST, produces = MediaType.APPLICATION_JSON_VALUE)
+    public Map<String, Object> returnSpent(@PathVariable("customerId") String customerId,
+                                           @RequestParam("paymentReference") String paymentReference,
+                                           @RequestHeader(value = ApiTokens.ADMIN_HEADER, required = false) String adminToken) {
+        tokens.requireAdmin(adminToken);
+        if (!CUSTOMER_ID.matcher(customerId).matches() || !paymentReference.matches("^[A-Za-z0-9-]{1,64}$")) {
+            throw new InvalidCustomerException("Invalid customer id or payment reference.");
+        }
+        boolean returned;
+        try {
+            returned = loyalty.returnSpent(customerId, paymentReference, new java.util.Date());
+        } catch (IllegalArgumentException e) {
+            throw new InvalidCustomerException(e.getMessage());
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("returned", returned); // false: they had already been given back
+        out.put("balance", loyalty.balance(customerId));
         return out;
     }
 

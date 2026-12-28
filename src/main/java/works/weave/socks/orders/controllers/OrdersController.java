@@ -229,8 +229,15 @@ public class OrdersController {
                             amount);
                     paymentRequest.setReference(paymentReference);
                     paymentRequest.setCurrency(currency);
-                    LOG.info("Sending payment request: " + paymentRequest);
-                    Future<PaymentResponse> paymentFuture = asyncGetService.postPayment(
+                    // Nothing to pay (loyalty points covered the items and there is no shipping to pay): no charge,
+                    // and so nothing to refund later.
+                    boolean nothingToPay = amount.signum() == 0;
+                    if (nothingToPay) {
+                        LOG.info("Order of " + customerId + " fully paid with " + points + " loyalty points: no charge");
+                    } else {
+                        LOG.info("Sending payment request: " + paymentRequest);
+                    }
+                    Future<PaymentResponse> paymentFuture = nothingToPay ? null : asyncGetService.postPayment(
                             config.getPaymentUri(),
                             paymentRequest,
                             new ParameterizedTypeReference<PaymentResponse>() {
@@ -238,7 +245,11 @@ public class OrdersController {
                     PaymentResponse paymentResponse = null;
                     boolean paymentUnknown = false;
                     try {
-                        paymentResponse = paymentFuture.get(timeout, TimeUnit.SECONDS);
+                        if (nothingToPay) {
+                            paymentResponse = new PaymentResponse(true, "Nothing to pay");
+                        } else {
+                            paymentResponse = paymentFuture.get(timeout, TimeUnit.SECONDS);
+                        }
                         LOG.info("Received payment response: " + paymentResponse);
                     } catch (TimeoutException | ExecutionException e) {
                         if (e instanceof ExecutionException && paymentNotTaken(e.getCause())) {
@@ -266,12 +277,18 @@ public class OrdersController {
                     // (ShipmentDispatcher sends it then), so an order cancelled in time never reaches shipping.
                     Shipment shipment = null;
 
+                    // The order keeps only the last four digits of the card (never the full number or the security
+                    // code), and none of the customer's other cards.
+                    Customer customerRecord = customerFuture.get(timeout, TimeUnit.SECONDS).getContent();
+                    if (customerRecord != null) {
+                        customerRecord.setCards(new java.util.ArrayList<>());
+                    }
                     CustomerOrder order = new CustomerOrder(
                             null,
                             customerId,
-                            customerFuture.get(timeout, TimeUnit.SECONDS).getContent(),
+                            customerRecord,
                             addressFuture.get(timeout, TimeUnit.SECONDS).getContent(),
-                            cardFuture.get(timeout, TimeUnit.SECONDS).getContent(),
+                            works.weave.socks.orders.entities.Card.masked(cardFuture.get(timeout, TimeUnit.SECONDS).getContent()),
                             pricedItems,
                             shipment,
                             Calendar.getInstance().getTime(),
@@ -286,6 +303,8 @@ public class OrdersController {
                     order.setExchangeRate(rate.toPlainString());
                     order.setStatus(paymentUnknown ? CustomerOrder.STATUS_PAYMENT_UNCONFIRMED : CustomerOrder.STATUS_PLACED);
                     order.setStockReservation(stockReservation);
+                    // The reference also keys the points spent; no charge was recorded under it when nothing was paid
+                    // (refundDue is 0 then, so nothing is ever refunded against it).
                     order.setPaymentReference(paymentReference);
                     order.setLoyaltyEligible(true);
                     order.setLoyaltyPointsPerUsd(loyaltyRules.getPointsPerUsd());
@@ -329,8 +348,8 @@ public class OrdersController {
                             + "on catalogue (POST /stock/reservations/" + stockReservation + "/release) if refunded."
                             + (spentWith[0] == null ? "" : " The customer also spent " + points + " loyalty points ("
                             + "ledger entry redeem:" + spentWith[0] + "): if refunded, give them back with POST /loyalty/"
-                            + customerId + "/adjust {\"points\": " + points + ", \"key\": \"return:" + spentWith[0]
-                            + "\", \"reason\": \"order not saved\"}."));
+                            + customerId + "/return?paymentReference=" + spentWith[0] + " (applies once, also if the "
+                            + "order turns out to exist and is cancelled later)."));
                 }
             }
         } catch (TimeoutException e) {

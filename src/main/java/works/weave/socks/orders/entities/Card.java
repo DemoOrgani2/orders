@@ -9,6 +9,8 @@ public class Card {
 
     private String longNum;
     private String expires;
+    /** Only while charging (read from the user service, sent to payment); never stored, and left out when empty. */
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
     private String ccv;
 
     public Card() {
@@ -81,5 +83,30 @@ public class Card {
 
     public void setCcv(String ccv) {
         this.ccv = ccv;
+    }
+
+    /**
+     * What orders keeps of a card: the last four digits of the number and the expiry, never the full number or the
+     * security code (the full card goes only to the payment service, to charge it).
+     */
+    public static Card masked(Card card) {
+        if (card == null) {
+            return null;
+        }
+        return new Card(card.getId(), mask(card.getLongNum()), card.getExpires(), null);
+    }
+
+    /** "5544154011345918" -> "************5918"; already-masked or short values keep at most their last 4. */
+    public static String mask(String number) {
+        if (number == null) {
+            return null;
+        }
+        String digits = number.replaceAll("[^0-9]", "");
+        String last4 = digits.length() >= 4 ? digits.substring(digits.length() - 4) : digits;
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < Math.max(0, Math.min(number.length(), 19) - last4.length()); i++) {
+            out.append('*');
+        }
+        return out.append(last4).toString();
     }
 }

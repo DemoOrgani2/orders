@@ -399,7 +399,7 @@ public class MembershipService {
         checkId(customerId);
         BigDecimal total = BigDecimal.ZERO.setScale(2);
         int memberOrders = 0;
-        List<CustomerOrder> customerOrders = orders.findByCustomerId(customerId);
+        List<CustomerOrder> customerOrders = orders.findByCustomerIdOrderByDateAsc(customerId);
         if (customerOrders != null) {
             for (CustomerOrder order : customerOrders) {
                 if (order.isMember() && !order.isCancelled()) {

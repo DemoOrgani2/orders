@@ -56,19 +56,22 @@ public class LoyaltyService {
         this.mongo = mongo;
     }
 
+    /** Highest balance an adjustment may lead to (balances are summed as 64-bit numbers; this keeps them sane). */
+    static final long MAX_BALANCE = 1_000_000_000L;
+
     /** The customer's points: the sum of their ledger entries. */
-    public int balance(String customerId) {
+    public long balance(String customerId) {
         return sumOf(customerId);
     }
 
     /** Summed by MongoDB (an aggregation on the indexed customerId), not by loading every entry here. */
-    protected int sumOf(String customerId) {
+    protected long sumOf(String customerId) {
         org.springframework.data.mongodb.core.aggregation.Aggregation sum =
                 org.springframework.data.mongodb.core.aggregation.Aggregation.newAggregation(
                         org.springframework.data.mongodb.core.aggregation.Aggregation.match(Criteria.where("customerId").is(customerId)),
                         org.springframework.data.mongodb.core.aggregation.Aggregation.group("customerId").sum("points").as("total"));
         com.mongodb.DBObject row = mongo.aggregate(sum, LoyaltyEntry.class, com.mongodb.DBObject.class).getUniqueMappedResult();
-        return row == null || row.get("total") == null ? 0 : ((Number) row.get("total")).intValue();
+        return row == null || row.get("total") == null ? 0 : ((Number) row.get("total")).longValue();
     }
 
     /** The customer's latest entries, newest first. */
@@ -104,14 +107,17 @@ public class LoyaltyService {
         String id = "redeem:" + paymentReference;
         for (int attempt = 1; ; attempt++) {
             if (!record(new LoyaltyEntry(id, customerId, -points, LoyaltyEntry.REDEEM, paymentReference, now))) {
-                return true; // this very redemption was already made
+                // This very redemption was already made, unless it was refused and its points given back.
+                return !exists("return:" + paymentReference);
             }
-            int after = balance(customerId);
+            long after = balance(customerId);
             if (after >= 0) {
                 LOG.info("Loyalty: " + customerId + " spent " + points + " points (" + paymentReference + ")");
                 return true;
             }
-            mongo.remove(Query.query(Criteria.where("_id").is(id)), LoyaltyEntry.class);
+            if (!withdraw(id, customerId, paymentReference, points, now)) {
+                return false; // compensated (or reported): never retried with this reference
+            }
             // Short, but other redemptions of the last moments would explain it: they may be in flight and about to
             // be taken out (as this one just was). Wait a little (a random while, so the two do not meet again) and
             // try again, rather than refusing both. Never spends what is not there: every try checks again.
@@ -127,6 +133,55 @@ public class LoyaltyService {
                 return false;
             }
         }
+    }
+
+    /**
+     * Takes a refused redemption out again. If the database will not remove it (tried 3 times), the points are given
+     * back with a "return:" entry instead, so the customer never loses them; if even that fails, the entry is reported
+     * for an administrator (POST /loyalty/{customerId}/return).
+     *
+     * @return true if removed (the redemption may be tried again), false if compensated or reported instead
+     */
+    private boolean withdraw(String id, String customerId, String paymentReference, int points, Date now) {
+        for (int i = 0; i < 3; i++) {
+            try {
+                mongo.remove(Query.query(Criteria.where("_id").is(id)), LoyaltyEntry.class);
+                return true;
+            } catch (RuntimeException e) {
+                LOG.warn("Loyalty: could not take out " + id + ", trying again: " + e);
+            }
+        }
+        try {
+            record(new LoyaltyEntry("return:" + paymentReference, customerId, points, LoyaltyEntry.RETURN, paymentReference, now));
+            LOG.warn("Loyalty: " + id + " could not be taken out; its " + points + " points were given back instead");
+        } catch (RuntimeException e) {
+            LOG.error("LOYALTY POINTS NOT GIVEN BACK: refused redemption " + id + " of " + points + " points for "
+                    + customerId + " is still in the ledger. Give them back with POST /loyalty/" + customerId
+                    + "/return?paymentReference=" + paymentReference + " (applies once).");
+        }
+        return false;
+    }
+
+    /**
+     * Administrator: gives back the points spent with {@code paymentReference} (e.g. an order charged but not
+     * saved, then refunded by hand). Writes the same "return:" entry a cancellation would, so they come back once
+     * however many times either happens.
+     *
+     * @return true if given back now, false if they already were
+     * @throws IllegalArgumentException if no such redemption by that customer exists
+     */
+    public boolean returnSpent(String customerId, String paymentReference, Date now) {
+        LoyaltyEntry spent = mongo.findById("redeem:" + paymentReference, LoyaltyEntry.class);
+        if (spent == null || !customerId.equals(spent.getCustomerId())) {
+            throw new IllegalArgumentException("No points were spent by this customer with that payment reference.");
+        }
+        boolean returned = record(new LoyaltyEntry("return:" + paymentReference, customerId, -spent.getPoints(),
+                LoyaltyEntry.RETURN, paymentReference, now));
+        if (returned) {
+            LOG.info("Loyalty: " + (-spent.getPoints()) + " points given back to " + customerId + " by an administrator ("
+                    + paymentReference + ")");
+        }
+        return returned;
     }
 
     /** Points spent by the customer's other redemptions of the last two seconds (possibly still in flight). */
@@ -149,19 +204,28 @@ public class LoyaltyService {
      *
      * @return the balance afterwards
      */
-    public int adjust(String customerId, int points, String reason, String key, boolean force, Date now) {
+    public long adjust(String customerId, int points, String reason, String note, String key, boolean force, Date now) {
         if (points == 0 || Math.abs((long) points) > 10_000_000L) {
             throw new IllegalArgumentException("Points must be between -10000000 and 10000000, not 0.");
         }
-        String id = "adjust:" + (key == null || key.isEmpty() ? java.util.UUID.randomUUID().toString() : key);
+        if (key == null || key.isEmpty()) {
+            // Required, so a retried or repeated request cannot apply twice.
+            throw new IllegalArgumentException("A key is required (any id for this adjustment, e.g. a ticket number).");
+        }
+        String id = "adjust:" + key;
         LoyaltyEntry entry = new LoyaltyEntry(id, customerId, points, LoyaltyEntry.ADJUST,
                 reason == null ? null : reason.substring(0, Math.min(reason.length(), 200)), now);
+        entry.setNote(note == null ? null : note.substring(0, Math.min(note.length(), 500)));
         if (!record(entry)) {
             return balance(customerId); // already applied
         }
-        if (points < 0 && !force && balance(customerId) < 0) {
+        long after = balance(customerId);
+        String problem = points < 0 && !force && after < 0
+                ? "That takes away more points than the customer has; add force=true to allow it."
+                : points > 0 && after > MAX_BALANCE ? "That would take the balance above " + MAX_BALANCE + " points." : null;
+        if (problem != null) {
             mongo.remove(Query.query(Criteria.where("_id").is(id)), LoyaltyEntry.class);
-            throw new IllegalStateException("That takes away more points than the customer has; add force=true to allow it.");
+            throw new IllegalStateException(problem);
         }
         LOG.info("Loyalty: " + points + " points adjusted for " + customerId + " (" + reason + ")");
         return balance(customerId);
@@ -191,54 +255,82 @@ public class LoyaltyService {
             m.put("entries", row.get("entries"));
             byType.put(String.valueOf(row.get("_id")), m);
         }
-        int holders = 0;
-        long outstanding = 0;
-        int negative = 0;
-        for (CustomerSummary c : summaries()) {
+        long[] totals = new long[3]; // holders, outstanding, below zero
+        forEachSummary(null, c -> {
             if (c.balance > 0) {
-                holders++;
-                outstanding += c.balance;
+                totals[0]++;
+                totals[1] += c.balance;
             } else if (c.balance < 0) {
-                negative++;
+                totals[2]++;
             }
-        }
+        });
         out.put("byType", byType);
-        out.put("customersWithPoints", holders);
-        out.put("pointsOutstanding", outstanding);
-        out.put("customersBelowZero", negative);
+        out.put("customersWithPoints", totals[0]);
+        out.put("pointsOutstanding", totals[1]);
+        out.put("customersBelowZero", totals[2]);
         return out;
     }
 
     /** A customer's balance and their last points movement. */
     public static final class CustomerSummary {
         final String customerId;
-        final int balance;
+        final long balance;
         final Date last;
 
-        public CustomerSummary(String customerId, int balance, Date last) {
+        public CustomerSummary(String customerId, long balance, Date last) {
             this.customerId = customerId;
             this.balance = balance;
             this.last = last;
         }
     }
 
-    /** Every customer's balance and last movement (summed by MongoDB). */
-    protected List<CustomerSummary> summaries() {
-        org.springframework.data.mongodb.core.aggregation.Aggregation byCustomer =
-                org.springframework.data.mongodb.core.aggregation.Aggregation.newAggregation(
-                        org.springframework.data.mongodb.core.aggregation.Aggregation.group("customerId")
-                                .sum("points").as("balance").max("at").as("last"));
+    static final int SUMMARY_PAGE = 1000;
+
+    /**
+     * A page of customers' balances and last movements, in customerId order after {@code after} (summed by MongoDB,
+     * with disk use allowed). With {@code inactiveBefore}, only customers with points whose last movement is older.
+     * Paged so no reply comes near MongoDB's 16 MB limit however many customers there are.
+     */
+    protected List<CustomerSummary> page(String after, int limit, Date inactiveBefore) {
+        List<org.springframework.data.mongodb.core.aggregation.AggregationOperation> ops = new java.util.ArrayList<>();
+        ops.add(org.springframework.data.mongodb.core.aggregation.Aggregation.group("customerId")
+                .sum("points").as("balance").max("at").as("last"));
+        Criteria filter = after == null ? new Criteria() : Criteria.where("_id").gt(after);
+        if (inactiveBefore != null) {
+            filter = filter.and("last").lt(inactiveBefore).and("balance").gt(0);
+        }
+        ops.add(org.springframework.data.mongodb.core.aggregation.Aggregation.match(filter));
+        ops.add(org.springframework.data.mongodb.core.aggregation.Aggregation.sort(Sort.Direction.ASC, "_id"));
+        ops.add(org.springframework.data.mongodb.core.aggregation.Aggregation.limit(limit));
+        org.springframework.data.mongodb.core.aggregation.Aggregation agg =
+                org.springframework.data.mongodb.core.aggregation.Aggregation.newAggregation(ops)
+                        .withOptions(org.springframework.data.mongodb.core.aggregation.Aggregation.newAggregationOptions()
+                                .allowDiskUse(true).build());
         List<CustomerSummary> out = new java.util.ArrayList<>();
-        for (com.mongodb.DBObject row : mongo.aggregate(byCustomer, LoyaltyEntry.class, com.mongodb.DBObject.class).getMappedResults()) {
-            out.add(new CustomerSummary(String.valueOf(row.get("_id")), ((Number) row.get("balance")).intValue(), (Date) row.get("last")));
+        for (com.mongodb.DBObject row : mongo.aggregate(agg, LoyaltyEntry.class, com.mongodb.DBObject.class).getMappedResults()) {
+            out.add(new CustomerSummary(String.valueOf(row.get("_id")), ((Number) row.get("balance")).longValue(), (Date) row.get("last")));
         }
         return out;
     }
 
+    /** Every customer's summary (or, with inactiveBefore, the inactive ones with points), a page at a time. */
+    void forEachSummary(Date inactiveBefore, java.util.function.Consumer<CustomerSummary> each) {
+        String after = null;
+        while (true) {
+            List<CustomerSummary> batch = page(after, SUMMARY_PAGE, inactiveBefore);
+            batch.forEach(each);
+            if (batch.size() < SUMMARY_PAGE) {
+                return;
+            }
+            after = batch.get(batch.size() - 1).customerId;
+        }
+    }
+
     /**
-     * Expires the points of customers with no points movement for the configured number of months. The entry is
-     * named after the last movement ("expire:{customerId}:{time}"), so the same quiet spell never expires twice, and
-     * any later movement starts a new one.
+     * Expires the points of customers with no points movement and no order for the configured number of months. It
+     * expires what the customer has at that moment (read again just before), never more; if the balance changed in
+     * between and would go below zero, the expiry is taken out and tried at the next run. The entry is named after the
+     * last movement ("expire:{customerId}:{time}"), so the same quiet spell never expires twice.
      *
      * @return how many balances expired
      */
@@ -247,21 +339,35 @@ public class LoyaltyService {
         if (months <= 0) {
             return 0;
         }
-        java.util.Calendar cutoff = java.util.Calendar.getInstance();
-        cutoff.setTime(now);
-        cutoff.add(java.util.Calendar.MONTH, -months);
-        int expired = 0;
-        for (CustomerSummary c : summaries()) {
-            if (c.balance > 0 && c.last != null && c.last.before(cutoff.getTime())) {
-                String id = "expire:" + c.customerId + ":" + c.last.getTime();
-                if (record(new LoyaltyEntry(id, c.customerId, -c.balance, LoyaltyEntry.EXPIRE, null, now))) {
-                    expired++;
-                    LOG.info("Loyalty: " + c.balance + " points of " + c.customerId + " expired (no activity for "
-                            + months + " months)");
-                }
+        java.util.Calendar c = java.util.Calendar.getInstance();
+        c.setTime(now);
+        c.add(java.util.Calendar.MONTH, -months);
+        Date cutoff = c.getTime();
+        int[] expired = {0};
+        forEachSummary(cutoff, s -> {
+            if (s.balance <= 0 || s.last == null || !s.last.before(cutoff)) {
+                return;
             }
-        }
-        return expired;
+            // Still ordering (even orders that earned nothing yet) counts as activity.
+            if (mongo.exists(Query.query(Criteria.where("customerId").is(s.customerId).and("date").gte(cutoff)), CustomerOrder.class)) {
+                return;
+            }
+            long current = balance(s.customerId);
+            long amount = Math.min(s.balance, current);
+            if (amount <= 0) {
+                return;
+            }
+            String id = "expire:" + s.customerId + ":" + s.last.getTime();
+            if (record(new LoyaltyEntry(id, s.customerId, (int) -amount, LoyaltyEntry.EXPIRE, null, now))) {
+                if (balance(s.customerId) < 0) { // spent in the meantime: leave it for the next run
+                    mongo.remove(Query.query(Criteria.where("_id").is(id)), LoyaltyEntry.class);
+                    return;
+                }
+                expired[0]++;
+                LOG.info("Loyalty: " + amount + " points of " + s.customerId + " expired (no activity for " + months + " months)");
+            }
+        });
+        return expired[0];
     }
 
     @Scheduled(fixedDelayString = "${loyalty.expiry-check-ms:3600000}", initialDelay = 120_000L)

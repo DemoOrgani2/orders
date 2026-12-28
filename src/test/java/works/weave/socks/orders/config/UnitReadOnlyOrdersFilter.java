@@ -10,11 +10,33 @@ import static org.junit.Assert.assertEquals;
 public class UnitReadOnlyOrdersFilter {
     private static final String ID = "6b31209c537eb300078ae5fe";
 
+    private final ApiTokens tokens = new ApiTokens("admin-secret", "internal-secret");
+
     private int status(String method, String uri) throws Exception {
+        return status(method, uri, "X-Internal-Token", "internal-secret");
+    }
+
+    private int status(String method, String uri, String header, String value) throws Exception {
         MockHttpServletRequest request = new MockHttpServletRequest(method, uri);
+        if (header != null) {
+            request.addHeader(header, value);
+        }
         MockHttpServletResponse response = new MockHttpServletResponse();
-        new ReadOnlyOrdersFilter().doFilter(request, response, new MockFilterChain());
+        new ReadOnlyOrdersFilter(tokens).doFilter(request, response, new MockFilterChain());
         return response.getStatus();
+    }
+
+    @Test
+    public void readingOrdersNeedsAToken() throws Exception {
+        assertEquals(403, status("GET", "/orders", null, null));
+        assertEquals(403, status("GET", "/orders/" + ID, null, null));
+        assertEquals(403, status("GET", "/orders/search/customerId", null, null));
+        assertEquals(403, status("HEAD", "/orders/" + ID, null, null));
+        assertEquals(403, status("GET", "/orders/" + ID, "X-Internal-Token", "wrong"));
+        assertEquals(200, status("GET", "/orders/" + ID, "X-Internal-Token", "internal-secret"));
+        assertEquals(200, status("GET", "/orders", "X-Admin-Token", "admin-secret"));
+        assertEquals(200, status("GET", "/health", null, null));
+        assertEquals(200, status("GET", "/currencies", null, null));
     }
 
     @Test

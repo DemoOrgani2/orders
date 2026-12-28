@@ -19,6 +19,19 @@ import java.util.List;
 
 @JsonIgnoreProperties(ignoreUnknown = true)
 @Document
+// Indexes for the queries made on every page load or job run (created at startup, as for other entities):
+// a customer's orders and those still to credit (pending points, order history), orders due to ship (dispatcher),
+// and orders shipped but not yet credited (loyalty sweep).
+@org.springframework.data.mongodb.core.index.CompoundIndexes({
+        @org.springframework.data.mongodb.core.index.CompoundIndex(name = "customer_date",
+                def = "{'customerId': 1, 'date': 1}"),
+        @org.springframework.data.mongodb.core.index.CompoundIndex(name = "customer_status_credit",
+                def = "{'customerId': 1, 'status': 1, 'pointsEarnedAt': 1}"),
+        @org.springframework.data.mongodb.core.index.CompoundIndex(name = "status_shipAfter",
+                def = "{'status': 1, 'shipAfter': 1}"),
+        @org.springframework.data.mongodb.core.index.CompoundIndex(name = "loyalty_sweep",
+                def = "{'loyaltyEligible': 1, 'status': 1, 'pointsEarnedAt': 1}")
+})
 public class CustomerOrder {
     /** Dates are sent in one ISO form from every endpoint (Spring Data REST and the order controllers). */
     static final String ISO = "yyyy-MM-dd'T'HH:mm:ss.SSSZ";

@@ -42,6 +42,12 @@ public class ApiTokens {
     }
 
     /** @param tokens the values of the admin headers sent (either header name is accepted) */
+    /** True if token is the configured admin or internal token (false when none is configured). */
+    public boolean isAdminOrInternal(String admin, String internal) {
+        return (adminToken != null && !adminToken.isEmpty() && matches(adminToken, admin))
+                || (internalToken != null && !internalToken.isEmpty() && matches(internalToken, internal));
+    }
+
     public void requireAdmin(String... tokens) {
         if (adminToken == null || adminToken.isEmpty()) {
             throw new ForbiddenException("Management is disabled: no admin token is configured.");

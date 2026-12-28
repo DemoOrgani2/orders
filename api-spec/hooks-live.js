@@ -54,6 +54,10 @@ hooks.beforeEach((t, done) => {
     if (r === 'GET /orders') {
         t.request.headers['Accept'] = '*/*';
     }
+    // Reading orders needs the internal (or admin) token.
+    if (/^GET \/orders(\/|$|\?)/.test(r)) {
+        t.request.headers['X-Internal-Token'] = INTERNAL;
+    }
     if (r.startsWith('GET /coupons') && !r.includes('/validate') || r === 'POST /coupons') {
         t.request.headers['X-Admin-Token'] = ADMIN;
     }
@@ -81,7 +85,13 @@ hooks.beforeEach((t, done) => {
     } else if (/^GET \/loyalty\//.test(r)) {
         t.request.headers['X-Internal-Token'] = INTERNAL;
     }
-    if (/^POST \/loyalty\/[^/]+\/adjust$/.test(r)) {
+    if (/^GET \/wishlist\//.test(r)) {
+        t.request.headers['X-Internal-Token'] = INTERNAL;
+    }
+    if (/^(PUT|DELETE) \/wishlist\//.test(r) || /^POST \/wishlist\/[^/]+\/[^/]+\/(take|restore)$/.test(r)) {
+        t.skip = true; // changes a real customer's wishlist: covered by the unit tests and wishlist-browser-check.js
+    }
+    if (/^POST \/loyalty\/[^/]+\/(adjust|return)/.test(r)) {
         t.skip = true; // changes a real customer's points: covered by the unit tests and loyalty-browser-check.js
     }
     if (/^GET \/preferences\//.test(r)) {
